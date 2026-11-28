@@ -496,6 +496,20 @@ do
     ns.RefreshSafe()
     check("option off: no safe glow", ns.safeGlows.nameplate1 == nil)
     TrisThreatDB.safeGlow = true
+    -- Secret GUIDs (Forever instances) and a failing threat API must never raise an error.
+    local realGUID, stubThreat = _G.UnitGUID, _G.UnitThreatSituation
+    TrisThreatDB.safeTankGUID = "G-tank"
+    _G.UnitGUID = function() return SECRET end
+    local okSecretGuid, secretUnit = pcall(ns.GetSafeTankUnit)
+    check("secret GUID: the manual tank is not found, no error", okSecretGuid and secretUnit == nil)
+    check("secret GUID: safe-tank presence check does not error", pcall(ns.SafeTankGUIDPresent, "G-tank"))
+    _G.UnitGUID = function() return "G-tank" end
+    check("readable GUID: the manual tank is found", ns.GetSafeTankUnit() == "party1")
+    TrisThreatDB.safeTankGUID, _G.UnitGUID = nil, realGUID
+    _G.UnitThreatSituation = function() error("threat API failed") end
+    check("threat API error: safe glow refresh does not error", pcall(ns.RefreshSafe))
+    check("threat API error: nameplate update does not error", pcall(ns.UpdateUnit, "nameplate1"))
+    _G.UnitThreatSituation = stubThreat
     _G.IsInGroup, _G.GetNumSubgroupMembers, _G.UnitGroupRolesAssigned = real.IsInGroup, real.GetNum, real.Roles
     _G.UnitIsUnit, _G.UnitExists, _G.UnitThreatSituation = real.IsUnit, real.Exists, real.Threat
     C_NamePlate.GetNamePlateForUnit = realGetPlate

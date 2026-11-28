@@ -620,7 +620,7 @@ local function build()
         elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers() end
         for index = 1, count or 0 do
             local unit = prefix .. index
-            if UnitGUID(unit) == guid then
+            if ns.GuidOf(unit) == guid then
                 local ok, name = pcall(UnitName, unit)
                 if ok and not issecretvalue(name) and type(name) == "string" then
                     safeTankButton:SetText(name)

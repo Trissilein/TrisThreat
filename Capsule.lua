@@ -183,11 +183,20 @@ end
 ----------------------------------------------------------------------------------------------------
 
 local function readStatus(unit)
-    local status = UnitThreatSituation("player", unit)
+    local ok, status = pcall(UnitThreatSituation, "player", unit)
+    if not ok then return false end -- the API failed: unreadable, never an error in the update loop
     if status == nil then return nil end
     if issecretvalue(status) then return false end
     return status
 end
+
+-- A readable GUID or nil: on Forever UnitGUID can be secret in instances, and comparing a secret throws.
+local function guidOf(unit)
+    local ok, guid = pcall(UnitGUID, unit)
+    if ok and type(guid) == "string" and not issecretvalue(guid) then return guid end
+    return nil
+end
+ns.GuidOf = guidOf
 
 local function formatPercent(value, prefix)
     if value == nil then return "" end
@@ -200,8 +209,8 @@ end
 
 local function holds(tankUnit, unit)
     if not UnitExists(tankUnit) then return false end
-    local status = UnitThreatSituation(tankUnit, unit)
-    return status ~= nil and not issecretvalue(status) and status == 3
+    local ok, status = pcall(UnitThreatSituation, tankUnit, unit)
+    return ok and status ~= nil and not issecretvalue(status) and status == 3
 end
 
 -- A readable number from a threat API, or nil (missing, error, secret).
@@ -242,8 +251,8 @@ end
 -- Is anybody besides the player (group members, their pets, your pet) on the mob's threat list?
 local function onList(other, unit)
     if not UnitExists(other) then return false end
-    local status = UnitThreatSituation(other, unit)
-    if status == nil then return false end
+    local ok, status = pcall(UnitThreatSituation, other, unit)
+    if not ok or status == nil then return false end
     return true -- a secret status still means "on the list"
 end
 
@@ -276,7 +285,7 @@ local function holderOf(unit)
             local member = prefix .. index
             local same = UnitIsUnit(member, "player")
             if same ~= nil and not issecretvalue(same) and not same
-                and UnitGUID(member) == override then
+                and guidOf(member) == override then
                 return holds(member, unit) and member or nil
             end
         end
@@ -317,7 +326,7 @@ function ns.SafeTankGUIDPresent(guid)
     for index = 1, count do
         local unit = prefix .. index
         local same = UnitIsUnit(unit, "player")
-        if same ~= nil and not issecretvalue(same) and not same and UnitGUID(unit) == guid then return true end
+        if same ~= nil and not issecretvalue(same) and not same and guidOf(unit) == guid then return true end
     end
     return false
 end
@@ -332,7 +341,7 @@ function ns.GetSafeTankUnit()
         for index = 1, count do
             local unit = prefix .. index
             local same = UnitIsUnit(unit, "player")
-            if same ~= nil and not issecretvalue(same) and not same and UnitGUID(unit) == db.safeTankGUID then
+            if same ~= nil and not issecretvalue(same) and not same and guidOf(unit) == db.safeTankGUID then
                 return unit, "manual"
             end
         end
@@ -397,7 +406,7 @@ function ns.UpdateUnit(unit)
     local role = ns.GetRole()
     local offTank = status ~= false and role == "tank" and status < 3 and otherHolds(unit)
     local color = ns.COLORS[ns.StatusColorKey(status, role, offTank)] or ns.COLORS.unknown
-    local _, _, scaled = UnitDetailedThreatSituation("player", unit)
+    local _, _, _, scaled = pcall(UnitDetailedThreatSituation, "player", unit)
     -- Strip fill: value on [low, high]. Secret numbers are fine, the engine computes the fill.
     local fill, low, high = scaled, 0, 100
     local text = formatPercent(scaled) -- 0..100, 100 % = the aggro changes hands
@@ -406,7 +415,8 @@ function ns.UpdateUnit(unit)
         color = ns.COLORS.offtank
     elseif holding and UnitThreatPercentageOfLead then
         -- Tanking: full and green with a big lead, shrinking and turning red as the next player closes in.
-        local lead = UnitThreatPercentageOfLead("player", unit)
+        local okLead, lead = pcall(UnitThreatPercentageOfLead, "player", unit)
+        if not okLead then lead = nil end
         -- Alone on the threat list there is no next player: a readable 0 means "all yours", so full and green.
         if lead ~= nil and not issecretvalue(lead) and lead <= 0 then lead = 200 end
         -- Nobody else on the threat list (solo, or the group has not touched it yet): the lead is then a secret 0

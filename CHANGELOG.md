@@ -1,5 +1,9 @@
 # TrisThreat
 
+## Unreleased
+
+- Hardening: a failing threat API or a secret player GUID (Forever instances) can no longer raise an error or break the manual tank choice.
+
 ## 0.2.0
 
 - Replaced the red aggro-warning glow with a configurable safe-target glow along the top of the health bar. Each qualifying tank's target can glow when the tank has a clear threat lead and your threat is low. Choose automatic or manual tank selection.
