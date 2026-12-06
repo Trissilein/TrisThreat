@@ -76,6 +76,7 @@ _G.SlashCmdList = {}
 _G.InCombatLockdown = function() return false end
 local clock = 0
 _G.GetTime = function() return clock end
+_G.GetServerTime = function() return 1700000000 end -- ns.Log stamps entries with it (the harness has no os time())
 _G.UnitHasEffectivelyTankAura = function() return false end
 _G.UnitGroupRolesAssigned = function() return "NONE" end
 _G.UnitThreatSituation = function() return 1 end
@@ -420,11 +421,29 @@ do
     _G.UnitThreatSituation = function(unit) if unit == "player" then return playerStatus end return 3 end
     TrisThreatDB.role, TrisThreatDB.safeGlow, TrisThreatDB.enabled = "damage", true, true
     local function settle() ns.RefreshSafe(); clock = clock + 0.31; ns.RefreshSafe() end
+    TrisThreatDB.debugLog = true
+    ns.Log.Clear("glow")
+    ns.Log.Clear("safe")
     settle()
     check("tank targets it, clear lead, your threat low: safe glow on", ns.safeGlows.nameplate1 ~= nil)
+    local decisions = ns.Log.Lines("safe")
+    check("automatic log: one context line and one decision line per plate",
+        #decisions == 2 and decisions[1]:find("ctx role=damage", 1, true) and decisions[2]:find("nameplate1 status 0, holder party1", 1, true)
+        and decisions[2]:find("-> SAFE", 1, true), #decisions)
+    settle()
+    settle()
+    check("automatic log: unchanged decisions write nothing more", #ns.Log.Lines("safe") == 2, #ns.Log.Lines("safe"))
+    local glowLog = ns.Log.Lines("glow")
+    check("log option on: the glow-on change is logged once with its holder",
+        #glowLog == 1 and glowLog[1]:find("nameplate1 on, holder party1", 1, true) ~= nil, glowLog[1])
     playerStatus = 2
     ns.RefreshSafe()
     check("you pulled it: safe glow off", ns.safeGlows.nameplate1 == nil)
+    glowLog = ns.Log.Lines("glow")
+    check("the glow-off change is logged", #glowLog == 2 and glowLog[2]:find("nameplate1 off", 1, true) ~= nil, glowLog[2])
+    check("automatic log: a changed decision (you pulled it) is written once",
+        #ns.Log.Lines("safe") == 3 and ns.Log.Lines("safe")[3]:find("status 2", 1, true) ~= nil, #ns.Log.Lines("safe"))
+    TrisThreatDB.debugLog = false
     playerStatus = 0
     settle()
     tankTarget.party1 = "nameplate9"
@@ -432,7 +451,9 @@ do
     check("tank targets another enemy: no glow (C)", ns.safeGlows.nameplate1 == nil)
     tankTarget.party1 = SECRET
     settle()
-    check("tank target unreadable: no glow", ns.safeGlows.nameplate1 == nil)
+    check("tank target unreadable and no plate answer: not a veto, the glow stays (live log 2026-11-29)",
+        ns.safeGlows.nameplate1 ~= nil)
+    platesByUnit.nameplate9 = Stub() -- a different, real plate for the lookup
     isUnitNil = true -- in combat UnitIsUnit(holder.."target", plateUnit) came back nil: the nameplate lookup decides
     tankTarget.party1 = "nameplate1"
     settle()
@@ -516,6 +537,20 @@ do
     _G.UnitThreatPercentageOfLead = real.Lead
     _G.UnitDetailedThreatSituation, _G.UnitThreatLeadSituation = real.Detailed, real.LeadSit
     TrisThreatDB.role = "auto"
+end
+
+-- /tt safe: the report goes to the "safe" log stream, not to TrisThreatDB.safeReport.
+do
+    ns.Log.Clear("safe")
+    TrisThreatDB.debugLog = false
+    SlashCmdList["TRISTHREAT"]("safe")
+    check("log option off: /tt safe writes nothing to the log", #ns.Log.Lines("safe") == 0)
+    TrisThreatDB.debugLog = true
+    SlashCmdList["TRISTHREAT"]("safe")
+    local lines = ns.Log.Lines("safe")
+    check("/tt safe adds its lines to the safe log", #lines > 0 and lines[1]:find("safe: ctx role=", 1, true) ~= nil, lines[1])
+    check("/tt safe no longer writes TrisThreatDB.safeReport", TrisThreatDB.safeReport == nil)
+    TrisThreatDB.debugLog = false
 end
 
 -- Foreign icon (Questie style): pushed out of a left badge and kept there when its addon re-anchors it.

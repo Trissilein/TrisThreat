@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `/tt safe`, `/tt dump` and the safe-glow on/off events write to a bounded log (`TrisThreatLogDB`: 72 hours, capped) that the separate TrisLogs addon saves to its own file; the settings file no longer holds diagnostics. The log records every change of the safe-glow decision per nameplate (role and why, tank, threat status, lead, tank target, verdict) without any command; the option "Write diagnostic log" (on by default) switches it off.
+- Safe glow fix: in combat the game gives no answer to "does the tank target this enemy" (the live log showed `nil` for every plate), so no enemy ever qualified. A target that cannot be read is no longer a veto; only a verified different target is. The other conditions (clear tank lead, your threat low) still apply.
+- Every enemy with a threat percentage now gets its own halo (with "Safe target glow" on): the lower your threat percentage, the stronger the glow, for damage dealers and tanks alike. The percentage is a secret value in combat, so the strength comes from a curve the game evaluates, never from comparing numbers. The threat element also grows by 30 % on enemies worth attacking (damage: nothing on you yet) or worth picking up (tank: not holding it).
+- Settings window reorganized: below the preview, four sections (Appearance, Safe indicator, Role and value, General) as an accordion: one open at a time, sliding open and shut, the open one remembered; the window shrinks to fit.
 - Hardening: a failing threat API or a secret player GUID (Forever instances) can no longer raise an error or break the manual tank choice.
 
 ## 0.2.0

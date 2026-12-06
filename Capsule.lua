@@ -6,6 +6,8 @@ local pool = {}
 local tints = {}    -- unit token -> color while the Blizzard health bar is tinted by threat
 local safeGlows, safePool = {}, {}
 local safeSince = {} -- unit token -> GetTime() since it became a safe pick
+local glowState = {} -- unit token -> true while its safe glow is on (only to log the changes)
+local scaledLogged = {} -- unit token -> "readable" / "secret" / "nil": last logged class of its threat percentage
 local preview       -- element shown on the target while the options window is open
 
 ----------------------------------------------------------------------------------------------------
@@ -120,6 +122,7 @@ local function release(unit)
         safePool[#safePool + 1] = safe
         el.safeGlow = nil
     end
+    ns.DetachBroadGlow(el.valueGlow)
     ns.ReleaseForeign(el)
     if el.parts then
         clearTint(unit, el.parts)
@@ -170,6 +173,31 @@ local function curveColor(key, value)
     local ok2, r, g, b = pcall(color.GetRGB, color)
     if not ok2 or r == nil then return nil end
     return { r, g, b }
+end
+
+-- Glow strength for a threat percentage: 1 at 0 %, fading to 0 at 100 %. The number may be secret; the engine evaluates
+-- the curve and the alpha goes straight into SetAlpha (never compared). nil when the curve cannot be evaluated.
+local alphaCurve
+local function glowAlpha(value)
+    if value == nil then return nil end
+    if alphaCurve == nil then
+        alphaCurve = false
+        if C_CurveUtil and C_CurveUtil.CreateColorCurve and CreateColor then
+            local ok, curve = pcall(C_CurveUtil.CreateColorCurve)
+            if ok and curve and pcall(function()
+                if curve.SetType and Enum and Enum.LuaCurveType then curve:SetType(Enum.LuaCurveType.Linear) end
+                curve:AddPoint(0, CreateColor(1, 1, 1, 1))
+                curve:AddPoint(100, CreateColor(1, 1, 1, 0))
+                curve:AddPoint(10000, CreateColor(1, 1, 1, 0))
+            end) then alphaCurve = curve end
+        end
+    end
+    if not alphaCurve then return nil end
+    local ok, color = pcall(alphaCurve.Evaluate, alphaCurve, value)
+    if not ok or not color then return nil end
+    local ok2, _, _, _, alpha = pcall(color.GetRGBA, color)
+    if not ok2 then return nil end
+    return alpha
 end
 
 -- Used by /tt probe.
@@ -236,8 +264,9 @@ local function isMainTank(holder)
 end
 
 -- Only a holder's current target is a useful recommendation; prefer the assigned main tank when several hold it.
--- In combat UnitIsUnit(holder.."target", plateUnit) can come back nil; then ask the nameplate system whose plate
--- the holder's target wears (no plate = not the same enemy).
+-- Returns true/false when it can be told, nil when not: in combat UnitIsUnit(holder.."target", plateUnit) comes back
+-- nil (seen in the live log); then the nameplate system is asked whose plate the holder's target wears. Without an
+-- answer the target is unknown (nil), which does not veto the glow (see ns.IsSafeTarget).
 local function targetedBy(holder, unit, plate)
     local same = UnitIsUnit(holder .. "target", unit)
     if same ~= nil and not issecretvalue(same) then return same == true end
@@ -245,7 +274,7 @@ local function targetedBy(holder, unit, plate)
         local ok, other = pcall(C_NamePlate.GetNamePlateForUnit, holder .. "target")
         if ok and other ~= nil and not issecretvalue(other) then return other == plate end
     end
-    return false
+    return nil
 end
 
 -- Is anybody besides the player (group members, their pets, your pet) on the mob's threat list?
@@ -407,6 +436,15 @@ function ns.UpdateUnit(unit)
     local offTank = status ~= false and role == "tank" and status < 3 and otherHolds(unit)
     local color = ns.COLORS[ns.StatusColorKey(status, role, offTank)] or ns.COLORS.unknown
     local _, _, _, scaled = pcall(UnitDetailedThreatSituation, "player", unit)
+    -- Diagnostic: can the threat percentage be compared in Lua (readable) or only displayed (secret)? One line per change.
+    if db.debugLog == true then
+        local class = scaled == nil and "nil" or (issecretvalue(scaled) and "secret" or "readable")
+        if scaledLogged[unit] ~= class then
+            scaledLogged[unit] = class
+            ns.DebugLog("safe", unit .. " threat percent " .. class .. (class == "readable" and (" " .. tostring(scaled)) or "")
+                .. ", role " .. tostring(role) .. ", status " .. (status == false and "secret" or tostring(status)))
+        end
+    end
     -- Strip fill: value on [low, high]. Secret numbers are fine, the engine computes the fill.
     local fill, low, high = scaled, 0, 100
     local text = formatPercent(scaled) -- 0..100, 100 % = the aggro changes hands
@@ -444,6 +482,23 @@ function ns.UpdateUnit(unit)
     el.parts = parts
     ns.Arrange(el, parts)
     ns.PaintElement(el, color, text, fill, isTargetPlate(plate), low, high)
+
+    -- Worth attacking (damage: nothing on you yet) or worth picking up (tank: lost it): the element grows (readable
+    -- status), and the halo glows the stronger the lower your threat percentage is (secret value, via the curve).
+    if status ~= false and (role == "tank" and status < 3 or role ~= "tank" and status == 0) then
+        el:SetScale(el:GetScale() * 1.3)
+    end
+    local alpha = db.safeGlow and glowAlpha(scaled)
+    if alpha ~= nil and alpha ~= false then
+        local g = el.valueGlow
+        if not g then g = ns.CreateBroadGlow(db.safeGlowColor or ns.GLOW_GREEN); el.valueGlow = g end
+        g.color = db.safeGlowColor or ns.GLOW_GREEN
+        ns.PlaceBroadGlow(g, parts, el)
+        g:Show()
+        if not pcall(g.SetAlpha, g, alpha) and db.debugLog == true then ns.DebugLog("glow", unit .. " value glow: SetAlpha refused the value") end
+    elseif el.valueGlow then
+        ns.DetachBroadGlow(el.valueGlow)
+    end
 
     if db.colorBar and parts.blizzard then
         tints[unit] = color
@@ -517,38 +572,84 @@ local function safeInfo(unit, status, holder, plate)
     }
 end
 
--- "/tt safe": what the safe-glow decision sees for every nameplate (run it in combat).
-function ns.SafeReport()
-    local function show(value)
-        if value == nil then return "-" end
-        if issecretvalue(value) then return "secret" end
-        return tostring(value)
+if ns.Log then ns.Log.SetCap("safe", 600); ns.Log.SetCap("glow", 200) end
+
+local function show(value)
+    if value == nil then return "-" end
+    if issecretvalue(value) then return "secret" end
+    return tostring(value)
+end
+
+-- Coarse classes, so the automatic log only writes when the decision really changes (not on every lead number).
+local function leadClass(value)
+    if type(value) ~= "number" then return show(value) end
+    if value <= 0 then return "alone" end
+    return value >= ns.SAFE_LEAD and ">=" .. ns.SAFE_LEAD or "<" .. ns.SAFE_LEAD
+end
+local function shareClass(value)
+    if type(value) ~= "number" then return show(value) end
+    return value >= ns.SAFE_SHARE and ">=" .. ns.SAFE_SHARE or "<" .. ns.SAFE_SHARE
+end
+
+-- Everything the safe decision sees for one plate: (full text, coarse signature).
+local function describeUnit(unit, status, holder, info)
+    local s = status == false and "secret" or show(status)
+    if not holder then
+        local text = "status " .. s .. ", no holder"
+        return text, text
     end
-    local rows, lines = 0, {}
-    local function out(text) lines[#lines + 1] = text; print(text) end
-    out("|cffe0ad3dTrisThreat|r safe: role " .. tostring(ns.GetRole()) .. ", glow " .. tostring(TrisThreatDB.safeGlow)
-        .. ", group " .. tostring(IsInGroup and IsInGroup()) .. ", instance " .. tostring(IsInInstance and IsInInstance())
-        .. ", combat " .. tostring(InCombatLockdown and InCombatLockdown()))
-    TrisThreatDB.safeReport = lines -- saved on /reload, so it can be read without a chat screenshot
+    local raw = UnitIsUnit(holder .. "target", unit)
+    local lookup = "-"
+    if C_NamePlate and C_NamePlate.GetNamePlateForUnit then
+        local ok, other = pcall(C_NamePlate.GetNamePlateForUnit, holder .. "target")
+        lookup = not ok and "error" or other == nil and "none" or issecretvalue(other) and "secret"
+            or (other == C_NamePlate.GetNamePlateForUnit(unit) and "same" or "other")
+    end
+    local safe = ns.IsSafeTarget(info) and "SAFE" or "no"
+    local text = "status " .. s .. ", holder " .. holder .. ", holder target exists " .. show(UnitExists(holder .. "target"))
+        .. ", same raw " .. show(raw) .. " (" .. type(raw) .. "), plate lookup " .. lookup .. ", targeted " .. show(info.targeted)
+        .. ", lead " .. show(info.lead) .. ", leadCat " .. show(info.leadCategory) .. ", share " .. show(info.share)
+        .. " -> " .. safe
+    -- "not on the list" (nil) and 0 flap against each other while fighting: one class, or the log fills with pairs
+    local statusClass = (status == nil or status == 0) and "low" or s
+    local sig = "status " .. statusClass .. ", holder " .. holder .. ", lookup " .. lookup .. ", targeted " .. show(info.targeted) .. ", lead "
+        .. leadClass(info.lead) .. ", leadCat " .. show(info.leadCategory) .. ", share " .. shareClass(info.share) .. " -> " .. safe
+    return text, sig
+end
+
+local logSig = {} -- key -> last coarse signature that was written
+local function logChange(key, text, sig)
+    sig = sig or text
+    if logSig[key] == sig then return end
+    logSig[key] = sig
+    ns.DebugLog("safe", text)
+end
+
+-- Role, group and combat context; with the role at "tank" the glow is never computed, so this line matters.
+local function contextText()
+    local role = ns.GetRole()
+    local _, why = ns.DetectRole()
+    return "ctx role=" .. tostring(role) .. " (" .. tostring(why) .. "), enabled=" .. tostring(TrisThreatDB.enabled)
+        .. ", safeGlow=" .. tostring(TrisThreatDB.safeGlow) .. ", group=" .. tostring(IsInGroup and IsInGroup())
+        .. ", instance=" .. tostring(IsInInstance and IsInInstance()) .. ", combat=" .. tostring(InCombatLockdown and InCombatLockdown())
+end
+
+-- "/tt safe": what the safe-glow decision sees for every nameplate (also written automatically, see RefreshSafe).
+function ns.SafeReport()
+    local rows = 0
+    local function out(text)
+        print(text)
+        ns.DebugLog("safe", text)
+    end
+    out("|cffe0ad3dTrisThreat|r safe: " .. contextText())
     for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
         local unit = plateUnit(plate)
         if unit then
             rows = rows + 1
             local status = readStatus(unit)
             local holder = ns.IsSafeStatus(status) and holderOf(unit)
-            local text
-            if holder then
-                local info = safeInfo(unit, status, holder, plate)
-                local exists = UnitExists(holder .. "target")
-                local raw = UnitIsUnit(holder .. "target", unit)
-                text = "holder " .. holder .. ", holder target exists " .. show(exists) .. ", same raw " .. show(raw)
-                    .. " (" .. type(raw) .. "), targeted " .. show(info.targeted) .. ", lead " .. show(info.lead)
-                    .. ", leadCat " .. show(info.leadCategory) .. ", share " .. show(info.share)
-                    .. " -> " .. (ns.IsSafeTarget(info) and "SAFE" or "no")
-            else
-                text = "no holder (own status " .. (status == false and "secret" or show(status)) .. ")"
-            end
-            out("  " .. rows .. ". status " .. (status == false and "secret" or show(status)) .. ": " .. text)
+            local info = holder and safeInfo(unit, status, holder, plate)
+            out("  " .. rows .. ". " .. (describeUnit(unit, status, holder, info)))
         end
     end
     if rows == 0 then out("  no nameplates") end
@@ -557,6 +658,11 @@ end
 function ns.RefreshSafe()
     local db = TrisThreatDB
     local plates, candidates = {}, {}
+    local logging = db and db.debugLog == true
+    if logging then
+        local context = contextText()
+        logChange("ctx", context, (context:gsub("combat=%a+", "")))
+    end
     if db and db.enabled and db.safeGlow and ns.GetRole() ~= "tank" then
         for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
             local unit = plateUnit(plate)
@@ -566,15 +672,24 @@ function ns.RefreshSafe()
                 if issecretvalue(attackable) then attackable = true end
                 local dead = UnitIsDead(unit)
                 if issecretvalue(dead) then dead = false end
-                if attackable and not dead
+                local showUnit = attackable and not dead
                     and ns.ShouldShow(db, safeClassification(unit), IsInInstance and IsInInstance() or false,
-                        IsInGroup and IsInGroup() or false) then
+                        IsInGroup and IsInGroup() or false)
+                if showUnit then
                     local status = readStatus(unit)
                     local holder = ns.IsSafeStatus(status) and holderOf(unit)
+                    local info = holder and safeInfo(unit, status, holder, plate)
                     if holder then
-                        local safe, leadScore = ns.IsSafeTarget(safeInfo(unit, status, holder, plate))
+                        local safe, leadScore = ns.IsSafeTarget(info)
                         if safe then candidates[unit] = { holder = holder, leadScore = leadScore } end
                     end
+                    if logging then
+                        local text, sig = describeUnit(unit, status, holder, info)
+                        logChange("u:" .. unit, unit .. " " .. text, unit .. " " .. sig)
+                    end
+                elseif logging then
+                    logChange("u:" .. unit, unit .. " skipped (attackable=" .. show(attackable) .. ", dead=" .. show(dead)
+                        .. ", visibility filter)")
                 end
             end
         end
@@ -587,10 +702,17 @@ function ns.RefreshSafe()
     for unit in pairs(picks) do safeSince[unit] = safeSince[unit] or now end
     for unit, plate in pairs(plates) do
         local on = unit == testUnit or (safeSince[unit] ~= nil and now - safeSince[unit] >= 0.3)
+        if on ~= (glowState[unit] or false) then -- one log line per glow on/off change
+            glowState[unit] = on or nil
+            ns.DebugLog("glow", unit .. (on and (" on, holder " .. tostring(candidates[unit] and candidates[unit].holder or "test")) or " off"))
+        end
         setSafe(unit, plate, on)
     end
     for unit in pairs(safeGlows) do
-        if not plates[unit] then setSafe(unit, nil, false) end
+        if not plates[unit] then
+            if glowState[unit] then glowState[unit] = nil; ns.DebugLog("glow", unit .. " off, plate gone") end
+            setSafe(unit, nil, false)
+        end
     end
 end
 

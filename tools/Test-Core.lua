@@ -12,6 +12,9 @@ local bad = ns.NormalizeDB({ role = "x", offsetX = 500, offsetY = -500, scale = 
 check("bad values are repaired", bad.role == "auto" and bad.offsetX == 400
     and bad.offsetY == -400 and bad.scale == 2)
 check("explicit false and minimap hide survive", bad.hideTrivial == false and bad.minimap.hide == true)
+check("the diagnostic log is on by default and stays a boolean",
+    ns.NormalizeDB(nil).debugLog == true and ns.NormalizeDB({ debugLog = false }).debugLog == false
+    and ns.NormalizeDB({ debugLog = "yes" }).debugLog == false)
 local twice = ns.NormalizeDB(ns.NormalizeDB({ offsetX = 12.4 }))
 check("idempotent and rounded offsets", twice.offsetX == 12)
 check("offset limit is 400 in every direction", ns.ClampOffset(401) == 400 and ns.ClampOffset(-401) == -400
@@ -46,6 +49,11 @@ check("safe matrix: glow only when A, B and C hold (readable and secret values)"
 check("holder target alone is not enough: high own share", not ns.IsSafeTarget({ targeted = true, status = 0, share = 90, leadCategory = 0 }))
 check("status 0 near aggro (lead 140) gets no glow", not ns.IsSafeTarget({ targeted = true, status = 0, lead = 140 }))
 check("not targeted by the holder: no glow even with a huge lead", not ns.IsSafeTarget({ targeted = false, status = nil, lead = 0 }))
+check("holder target unreadable (nil): not a veto, the other conditions decide",
+    ns.IsSafeTarget({ targeted = nil, status = 0, share = 20, lead = 200 })
+    and not ns.IsSafeTarget({ targeted = nil, status = 0, share = 90, lead = 200 })
+    and not ns.IsSafeTarget({ targeted = nil, status = 0, lead = 120 })
+    and not ns.IsSafeTarget({ targeted = nil, status = 2, lead = 200 }))
 check("not on the list and holder alone on it: safe", ns.IsSafeTarget({ targeted = true, status = nil, lead = 0 }))
 check("not on the list: a stale share does not matter", ns.IsSafeTarget({ targeted = true, status = nil, share = 99, lead = 300 }))
 check("everything secret: no glow", not ns.IsSafeTarget({ targeted = true, status = 0 })
@@ -164,6 +172,8 @@ local tr = ns.Layout("badge", "topRight", m, db2)
 check("badge top right sits on the bar's top-right corner and pushes the name", tr.points[1][1] == "BOTTOMRIGHT"
     and tr.points[1][3] == "TOPRIGHT" and tr.room.nameY == ns.Layout("badge", "top", m, db2).room.nameY)
 check("topRight is a valid side", ns.NormalizeDB({ side = "topRight" }).side == "topRight")
+local legacyDiag = ns.NormalizeDB({ safeReport = { "x" }, dump = { build = 1, lines = {} } })
+check("normalize drops the legacy safeReport and dump keys", legacyDiag.safeReport == nil and legacyDiag.dump == nil)
 
 -- Settings preview: snap spots and free placement
 local zoneRects, inside = {}, true

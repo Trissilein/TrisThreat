@@ -31,6 +31,7 @@ ns.defaults = {
     showInGroup = true,
     showSolo = true,
     hideTrivial = true,
+    debugLog = true,     -- diagnostic log (safe-glow decisions, /tt safe, /tt dump) in the TrisLogs file; on by default
     minimap = { hide = false },
 }
 
@@ -42,6 +43,11 @@ local function clamp(value, low, high, fallback)
     value = tonumber(value)
     if not value or value ~= value then return fallback end
     return math.max(low, math.min(high, value))
+end
+
+-- Diagnostic log line, only when "Write diagnostic log" is ticked (LogStore.lua, saved by the TrisLogs addon).
+function ns.DebugLog(stream, text)
+    if ns.Log and TrisThreatDB and TrisThreatDB.debugLog == true then ns.Log.Add(stream, text) end
 end
 
 function ns.ClampOffset(value)
@@ -59,7 +65,7 @@ function ns.NormalizeDB(db)
     db.scale = clamp(db.scale, 0.5, 2, 1)
     db.mode = DISPLAY_MODES[db.mode] and db.mode or d.mode
     db.side = SIDES[db.side] and db.side or d.side
-    for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeGlow", "colorBar", "hideTrivial" }) do
+    for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeGlow", "colorBar", "hideTrivial", "debugLog" }) do
         if db[key] == nil then db[key] = d[key] end
         db[key] = db[key] == true
     end
@@ -81,6 +87,7 @@ function ns.NormalizeDB(db)
     if db.showSolo == nil then db.showSolo = not legacyOnlyInstances else db.showSolo = db.showSolo == true end
     db.onlyInstances = nil
     db.value, db.offTank = nil, nil -- retired settings: the number is chosen automatically, off-tank color is always on
+    db.safeReport, db.dump = nil, nil -- legacy diagnostics: now in the TrisLogs-backed ns.Log streams "safe" and "dump"
     db.minimap = type(db.minimap) == "table" and db.minimap or {}
     db.minimap.hide = db.minimap.hide == true
     return db
@@ -321,11 +328,13 @@ ns.SAFE_SHARE = 60  -- your threat in % of the holder's (UnitDetailedThreatSitua
 -- info = { status = UnitThreatSituation of the player (nil = not on the list, false = secret),
 --          lead = readable lead number or nil, leadCategory = readable UnitThreatLeadSituation of the holder or nil,
 --          share = your readable raw threat % or nil (secret: status and lead decide alone, no number is made up),
---          targeted = the holder targets exactly this enemy }.
+--          targeted = true / false: the holder does / does not target this enemy; nil = could not be read }.
 -- Returns safe, leadScore (larger = clearer lead, for PickSafe).
 function ns.IsSafeTarget(info)
     -- C: the holder (tank or pet) has this very enemy as its target.
-    if type(info) ~= "table" or info.targeted ~= true then return false end
+    -- Only a verified different target vetoes (false); an unreadable one (nil) is not held against the enemy,
+    -- because in combat the game gives no answer for it (live log 2026-11-29).
+    if type(info) ~= "table" or info.targeted == false then return false end
     -- B: your own threat is low.
     if not ns.IsSafeStatus(info.status) then return false end
     if info.status ~= nil and type(info.share) == "number" and info.share >= ns.SAFE_SHARE then return false end
