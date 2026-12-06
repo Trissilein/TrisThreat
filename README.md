@@ -4,7 +4,7 @@ TrisThreat is a small World of Warcraft addon for **WoW Forever** that shows how
 
 ## Version
 
-Current stable version: **0.2.0**.
+Current stable version: **0.3.0**.
 
 WoW Forever compatibility (beta): interface **16001** (`TrisThreat_Camelot.toc`). Forever only: there is no Retail TOC, so Retail does not list the addon.
 
@@ -15,10 +15,10 @@ WoW Forever compatibility (beta): interface **16001** (`TrisThreat_Camelot.toc`)
 - The number is chosen automatically: threat to pull aggro (0 to 100 %) while you do not hold the enemy, your lead over the next player (above 100 %) while you hold it as a tank.
 - Role detection is automatic (stance, form or aura of a tank, then the assigned group role, then your specialization role; on WoW Forever a Warrior or Paladin is a tank when a shield is equipped and no other tank is in the group, whatever aura or stance is active; the tooltip and the settings show which rule decided) and can be overridden in the settings.
 - When another tank or your pet holds the enemy, the element turns blue instead of red (tank only).
-- Safe target glow (damage dealers and healers): a green halo on every enemy that a group tank or your pet is targeting and holds with a clear lead while your own threat on it is low, so you know where it is safe to attack. All three must hold; missing information means no glow. Threat numbers are hidden by the game, so this is a yes/no, not a ranking; no communication between addon users is needed.
+- Safe target glow highlights enemies held by a tank or your pet with a clear threat lead while your own threat is low. A known different tank target suppresses the safe indicator. Enemies with a threat percentage can also show a halo that gets stronger as your threat drops.
 - Blizzard's own nameplate art: a second level badge (beside the health bar, or above its top-left or top-right corner, or dragged anywhere), a segment in the bar's left or right end that pushes the health text aside, or a thin strip above or below the bar (top or bottom center) whose fill is your threat. There is no mode switch: drag the element in the settings preview, dots mark the spots that snap it to a badge position or turn it into the strip, anywhere else places it freely. Integrated positions can move the name, raid icon and crowd-control icons aside to make room.
 - Color the number, the background, the nameplate bar, or any combination.
-- The settings window shows a live copy of the Blizzard nameplate; while it is open, your target gets a test element without combat.
+- The settings window groups controls in collapsible sections and shows a live copy of the Blizzard nameplate. While it is open, your target gets a test element without combat.
 - Settings from `/tristhreat` (or `/tt`), the addon compartment, a Titan Panel / LibDataBroker button or the minimap icon. Right-click the minimap icon to hide it; **Show minimap icon** in the settings brings it back.
 
 Threat values are secret values in current clients: the addon can show them but not compare or calculate with them. The color therefore comes from the threat status (0 to 3), the number and bar come from the value.
