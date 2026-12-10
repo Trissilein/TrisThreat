@@ -41,14 +41,14 @@ function ns.BuildManaGoOptions(box)
         apply()
     end)
 
-    -- Show always, or only while in combat (bubbles stay visible while the settings window is open).
+    -- Show always, only in combat, or only out of combat (bubbles stay visible while the settings window is open).
     local visLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     visLabel:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -78)
     visLabel:SetText(L["Visibility"])
     local visibility = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
     visibility:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -70)
     UIDropDownMenu_SetWidth(visibility, 150)
-    local VIS = { { key = "always", label = "Always" }, { key = "combat", label = "In Combat" } }
+    local VIS = { { key = "always", label = "Always" }, { key = "combat", label = "In Combat" }, { key = "idle", label = "Out of Combat" } }
     local function visText(key)
         for _, entry in ipairs(VIS) do
             if entry.key == key then return L[entry.label] end

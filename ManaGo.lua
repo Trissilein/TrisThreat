@@ -229,7 +229,7 @@ function ns.NormalizeManaGo(cfg)
     cfg.enabled = cfg.enabled == true
     cfg.auto = cfg.auto ~= false
     cfg.locked = cfg.locked == true
-    cfg.visibility = cfg.visibility == "combat" and "combat" or "always"
+    cfg.visibility = (cfg.visibility == "combat" or cfg.visibility == "idle") and cfg.visibility or "always"
     cfg.warnSound = SOUND_BY_KEY[cfg.warnSound] and cfg.warnSound or "none"
     cfg.warnChannel = CHANNEL_BY_KEY[cfg.warnChannel] and cfg.warnChannel or "Master"
     cfg.warnVolume = math.floor(number(cfg.warnVolume, 100, 0, 100) + 0.5)
@@ -868,8 +868,10 @@ function ns.RefreshManaGo()
         cfg = ns.NormalizeManaGo(cfg)
         TrisThreatDB.manaGo = cfg
     end
-    -- "In combat": hidden out of combat, except while the settings window is open so the bubbles can still be edited.
-    local waiting = cfg and cfg.visibility == "combat" and not InCombatLockdown()
+    -- "In combat" hides the bubbles out of combat, "Out of combat" hides them in combat; the open settings window
+    -- always shows them so they can still be edited.
+    local inCombat = InCombatLockdown()
+    local waiting = cfg and ((cfg.visibility == "combat" and not inCombat) or (cfg.visibility == "idle" and inCombat))
         and not (ns.previewWanted and ns.previewWanted())
     if not cfg or not cfg.enabled or waiting then
         for _, f in ipairs(pool) do f:Hide() end
@@ -878,7 +880,7 @@ function ns.RefreshManaGo()
             -- keep only the combat triggers; no power updates or hover polling while hidden
             driver:UnregisterAllEvents()
             driver:SetScript("OnUpdate", nil)
-            pcall(driver.RegisterEvent, driver, "PLAYER_REGEN_DISABLED")
+            pcall(driver.RegisterEvent, driver, inCombat and "PLAYER_REGEN_ENABLED" or "PLAYER_REGEN_DISABLED")
             return
         end
         if driver then
@@ -887,7 +889,7 @@ function ns.RefreshManaGo()
         end
         return
     end
-    for _, event in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED", "PLAYER_ENTERING_WORLD", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "PLAYER_REGEN_ENABLED", "DISPLAY_SIZE_CHANGED" }) do
+    for _, event in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED", "PLAYER_ENTERING_WORLD", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED" }) do
         pcall(driver.RegisterEvent, driver, event)
     end
     driver:SetScript("OnUpdate", function(_, elapsed)

@@ -544,6 +544,21 @@ do
     cfg.enabled = false
     ns.RefreshManaGo()
     check("ManaGo toggle off hides all bubbles", visible() == 0)
+    cfg.enabled = true
+    local function inCombat(flag) return mockGlobal("InCombatLockdown", function() return flag end) end
+    cfg.visibility = "combat"
+    local undoVis = inCombat(false); ns.RefreshManaGo()
+    check("ManaGo In Combat hides the bubbles out of combat", visible() == 0)
+    undoVis(); undoVis = inCombat(true); ns.RefreshManaGo()
+    check("ManaGo In Combat shows the bubbles in combat", visible() >= 1)
+    cfg.visibility = "idle"; ns.RefreshManaGo()
+    check("ManaGo Out of Combat hides the bubbles in combat", visible() == 0)
+    undoVis(); undoVis = inCombat(false); ns.RefreshManaGo()
+    check("ManaGo Out of Combat shows the bubbles out of combat", visible() >= 1)
+    undoVis()
+    cfg.visibility = "always"
+    cfg.enabled = false
+    ns.RefreshManaGo()
     ns.CreateManaGoWidget = createWidget
 
     -- Options: Enable, Auto, Lock, Reset, nothing else.
@@ -565,14 +580,17 @@ do
     local refreshOptions = ns.BuildManaGoOptions(Stub())
     undoMenu()
     check("ManaGo options hold the three checkboxes and the reset button", #boxes == 3 and byCaption["Reset ManaGo"] ~= nil)
-    check("ManaGo options offer Always and In Combat, then None plus the sounds, then the five channels", #picks == 2 + #ns.MANAGO_SOUNDS + #ns.MANAGO_CHANNELS
-        and picks[1].text == "Always" and picks[2].text == "In Combat"
-        and picks[3].text == "None" and picks[2 + #ns.MANAGO_SOUNDS + 1].text == "Master" and #ns.MANAGO_CHANNELS == 5)
+    check("ManaGo options offer Always, In Combat and Out of Combat, then None plus the sounds, then the five channels", #picks == 3 + #ns.MANAGO_SOUNDS + #ns.MANAGO_CHANNELS
+        and picks[1].text == "Always" and picks[2].text == "In Combat" and picks[3].text == "Out of Combat"
+        and picks[4].text == "None" and picks[3 + #ns.MANAGO_SOUNDS + 1].text == "Master" and #ns.MANAGO_CHANNELS == 5)
     picks[2].func()
     check("ManaGo options In Combat stores the visibility", cfg.visibility == "combat")
     picks[1].func()
     check("ManaGo options Always stores the visibility", cfg.visibility == "always")
-    table.remove(picks, 1); table.remove(picks, 1)
+    picks[3].func()
+    check("ManaGo options Out of Combat stores the visibility", cfg.visibility == "idle")
+    picks[1].func()
+    table.remove(picks, 1); table.remove(picks, 1); table.remove(picks, 1)
     picks[3].func()
     check("ManaGo options choosing a sound stores it and plays it once", cfg.warnSound == ns.MANAGO_SOUNDS[3].key
         and #played == 1 and played[1] == ns.MANAGO_SOUNDS[3].id)
