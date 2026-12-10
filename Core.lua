@@ -90,6 +90,7 @@ function ns.NormalizeDB(db)
     db.safeReport, db.dump = nil, nil -- legacy diagnostics: now in the TrisLogs-backed ns.Log streams "safe" and "dump"
     db.minimap = type(db.minimap) == "table" and db.minimap or {}
     db.minimap.hide = db.minimap.hide == true
+    if ns.NormalizeManaGo then db.manaGo = ns.NormalizeManaGo(db.manaGo) end
     return db
 end
 

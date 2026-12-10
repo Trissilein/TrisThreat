@@ -674,6 +674,14 @@ local function build()
     frame.minimapShow = mini
     checkbox(general, "Write diagnostic log", COL2, -58, "debugLog")
 
+    local manaBox = section("manaGo", "ManaGo", ns.ManaGoOptionsHeight)
+    local refreshManaGo = ns.BuildManaGoOptions(manaBox)
+    manaBox:SetScript("OnShow", refreshManaGo)
+    ns.RefreshManaGoOptions = function()
+        if manaBox:IsVisible() then refreshManaGo() end
+    end
+    controls[#controls + 1] = ns.RefreshManaGoOptions
+
     relayout()
 
     frame:SetScript("OnHide", ns.HidePreview)

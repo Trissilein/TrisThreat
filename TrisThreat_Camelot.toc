@@ -22,5 +22,7 @@ Core.lua
 LogStore.lua
 Element.lua
 Capsule.lua
+ManaGo.lua
+ManaGoOptions.lua
 Options.lua
 Launcher.lua

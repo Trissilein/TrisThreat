@@ -10,7 +10,10 @@ local Stub
 local returns = {
     GetFrameLevel = function() return 1 end,
     GetAlpha = function(self) return rawget(self, "__alpha") or 1 end,
-    SetAlpha = function(self, alpha) rawset(self, "__alpha", alpha) end,
+    SetAlpha = function(self, alpha)
+        assert(type(alpha) == "number", "SetAlpha requires a number")
+        rawset(self, "__alpha", alpha)
+    end,
     Play = function(self) local finish = rawget(self, "__script_OnFinished"); if finish then finish(self) end end,
     GetWidth = function() return 190 end,
     GetHeight = function() return 20 end,
@@ -111,6 +114,135 @@ _G.issecretvalue = function(value) return value == SECRET end
 
 for _, chunk in ipairs(MODULES) do chunk("TrisThreat", ns) end
 TrisThreatDB = ns.NormalizeDB({})
+
+do
+    local createWidget = ns.CreateManaGoWidget
+    local raid, party = false, false
+    local units = { player = { "Player-1", "Self", "DAMAGER" } }
+    local power, protectedUnit = 0.75, nil
+    local widgets = {}
+    local function mockGlobal(name, fn)
+        local old = _G[name]
+        _G[name] = fn
+        return function() _G[name] = old end
+    end
+    local restore = {
+        mockGlobal("IsInRaid", function() return raid end),
+        mockGlobal("IsInGroup", function() return raid or party end),
+        mockGlobal("GetNumGroupMembers", function() return 5 end),
+        mockGlobal("GetNumSubgroupMembers", function() return 2 end),
+        mockGlobal("UnitExists", function(unit) return units[unit] ~= nil end),
+        mockGlobal("UnitIsPlayer", function(unit) return units[unit] ~= nil end),
+        mockGlobal("UnitCanAssist", function(_, unit) return units[unit] ~= nil end),
+        mockGlobal("UnitGUID", function(unit) return units[unit] and units[unit][1] end),
+        mockGlobal("UnitName", function(unit) return units[unit] and units[unit][2] end),
+        mockGlobal("UnitGroupRolesAssigned", function(unit) return units[unit] and units[unit][3] end),
+        mockGlobal("UnitIsUnit", function(a, b) return units[a] and units[b] and units[a][1] == units[b][1] end),
+        mockGlobal("UnitPowerMax", function() return 5000 end),
+        mockGlobal("UnitPowerPercent", function(unit, _, _, curve)
+            if curve then return curve:Evaluate(power) end
+            return unit == protectedUnit and SECRET or power
+        end),
+    }
+    ns.CreateManaGoWidget = function(parent)
+        local widget = createWidget(parent)
+        widgets[#widgets + 1] = widget
+        widget.Show = function(self) self.shown = true end
+        widget.Hide = function(self) self.shown = false end
+        widget.bar.SetValue = function(self, value) self.value = value end
+        widget.light.SetVertexColor = function(self, r, g, b) self.rgb = { r, g, b } end
+        widget.SetPoint = function(self, point) self.point = point end
+        return widget
+    end
+    local function visible()
+        local count = 0
+        for _, widget in ipairs(widgets) do if widget.shown then count = count + 1 end end
+        return count
+    end
+
+    local cfg = TrisThreatDB.manaGo
+    check("ManaGo defaults off with four per line", not cfg.enabled and cfg.group.perLine == 4)
+    local perLine, gridWidth, gridHeight = ns.GetManaGoGrid(40, { perLine = 40, direction = "horizontal" }, 640, 480)
+    check("ManaGo wraps a full raid to fit the screen", perLine == 5 and gridWidth <= 640 and gridHeight <= 480)
+    local function matches(percent, index)
+        local r, g, b = ns.GetManaGoColor(percent, cfg)
+        local expected = cfg.colors[index]
+        return r == expected[1] and g == expected[2] and b == expected[3]
+    end
+    check("ManaGo defaults preserve inclusive yellow boundaries", matches(24.99, 1) and matches(25, 2)
+        and matches(75, 2) and matches(75.01, 3))
+    cfg.thresholds = { 10, 25, 55, 75 }
+    cfg = ns.NormalizeManaGo(cfg)
+    check("ManaGo persists additional threshold nodes and colors", #cfg.thresholds == 4 and #cfg.colors == 5)
+    cfg.thresholds, cfg.colors = nil, nil
+    ns.NormalizeManaGo(cfg)
+
+    cfg.enabled = true
+    ns.RefreshManaGo()
+    check("ManaGo solo auto stays hidden", visible() == 0)
+    cfg.manual.player = true
+    power = 0
+    ns.RefreshManaGo()
+    check("ManaGo can show player when solo", visible() == 1)
+    check("ManaGo lamp stays red at zero mana", widgets[1].bar.value == 0 and widgets[1].light.rgb[1] == cfg.colors[1][1]
+        and widgets[1].light.rgb[2] == cfg.colors[1][2])
+    cfg.manual.player = nil
+
+    party = true
+    units.party1 = { "Healer-1", "Healer 1", "HEALER" }
+    units.party2 = { "Mage-1", "Mage 1", "DAMAGER" }
+    ns.RefreshManaGo()
+    check("ManaGo party auto selects the assigned healer", visible() == 1 and widgets[2].shown)
+
+    raid = true
+    for i = 1, 4 do units["raid" .. i] = { "Healer-" .. i, "Healer " .. i, "HEALER" } end
+    units.raid5 = units.player
+    units.focus = units.raid1
+    cfg.manual.focus = true
+    power, protectedUnit = 0.75, "raid1"
+    ns.RefreshManaGo()
+    check("ManaGo shows four raid healers and deduplicates focus", visible() == 4)
+    check("ManaGo forwards protected power to the native bar", widgets[2].bar.value == SECRET
+        and widgets[2].light.rgb[2] == cfg.colors[2][2])
+    cfg.manual.focus = nil
+    local hiddenGUID = units.raid1[1]
+    cfg.hidden[hiddenGUID] = true
+    units.raid1, units.raid4 = units.raid4, units.raid1
+    ns.RefreshManaGo()
+    check("ManaGo hides by identity after roster tokens move", visible() == 3)
+    cfg.hidden[hiddenGUID] = nil
+    units.raid2[3] = "DAMAGER"
+    cfg.manual[units.raid2[1]] = true
+    ns.RefreshManaGo()
+    check("ManaGo combines auto healers with a manual raid member", visible() == 4)
+    cfg.widgets[hiddenGUID] = { detached = true, x = 25, y = -40, dock = "left" }
+    cfg = ns.NormalizeManaGo(cfg)
+    ns.RefreshManaGo()
+    check("ManaGo restores a detached dock and position", widgets[2].point == "CENTER"
+        and cfg.widgets[hiddenGUID].detached and cfg.widgets[hiddenGUID].dock == "left"
+        and cfg.widgets[hiddenGUID].x == 25 and cfg.widgets[hiddenGUID].y == -40)
+
+    cfg.enabled = false
+    ns.RefreshManaGo()
+    check("ManaGo toggle hides all active widgets", visible() == 0)
+    ns.CreateManaGoWidget = createWidget
+
+    local createFrame, byCaption = _G.CreateFrame, {}
+    local undoFrames = mockGlobal("CreateFrame", function(...)
+        local frame = createFrame(...)
+        frame.SetText = function(self, caption) byCaption[caption] = self end
+        return frame
+    end)
+    ns.BuildManaGoOptions(Stub())
+    byCaption["Add threshold"].__script_OnClick(byCaption["Add threshold"])
+    check("ManaGo settings adds a threshold and range", #cfg.thresholds == 3 and #cfg.colors == 4)
+    byCaption["Reset ranges"].__script_OnClick(byCaption["Reset ranges"])
+    check("ManaGo settings resets the default ranges", #cfg.thresholds == 2 and cfg.thresholds[1] == 25 and cfg.thresholds[2] == 75)
+    undoFrames()
+
+    TrisThreatDB.manaGo = ns.NormalizeManaGo(nil)
+    for _, undo in ipairs(restore) do undo() end
+end
 
 -- Glow geometry, from the anchors the code really sets (y grows downwards here; WoW offsets are y-up).
 -- Regions, the glow frame, the strip element and its artwork record SetPoint/SetSize; rectOf() resolves them.
