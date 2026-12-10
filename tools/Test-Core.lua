@@ -15,9 +15,9 @@ local bad = ns.NormalizeDB({ role = "x", offsetX = 500, offsetY = -500, scale = 
 check("bad values are repaired", bad.role == "auto" and bad.offsetX == 400
     and bad.offsetY == -400 and bad.scale == 2)
 check("explicit false and minimap hide survive", bad.hideTrivial == false and bad.minimap.hide == true)
-check("the diagnostic log is on by default and stays a boolean",
-    ns.NormalizeDB(nil).debugLog == true and ns.NormalizeDB({ debugLog = false }).debugLog == false
-    and ns.NormalizeDB({ debugLog = "yes" }).debugLog == false)
+check("the diagnostic log is off by default, a saved value stays, and it stays a boolean",
+    ns.NormalizeDB(nil).debugLog == false and ns.NormalizeDB({ debugLog = true }).debugLog == true
+    and ns.NormalizeDB({ debugLog = false }).debugLog == false and ns.NormalizeDB({ debugLog = "yes" }).debugLog == false)
 local twice = ns.NormalizeDB(ns.NormalizeDB({ offsetX = 12.4 }))
 check("idempotent and rounded offsets", twice.offsetX == 12)
 check("offset limit is 400 in every direction", ns.ClampOffset(401) == 400 and ns.ClampOffset(-401) == -400
@@ -81,10 +81,8 @@ check("safeGlow defaults on and normalizes", ns.NormalizeDB({}).safeGlow == true
 -- Glow settings and profile
 local gd = ns.NormalizeDB({ glowReach = 500, glowStrength = 1, glowFeather = "x" })
 check("glow settings are clamped and defaulted", gd.glowReach == 80 and gd.glowStrength == 10 and gd.glowFeather == 100)
-local wd = ns.NormalizeDB({ glowWidth = -500, glowOffset = 500 })
-check("glow width and offset are clamped", wd.glowWidth == -90 and wd.glowOffset == 60)
-wd = ns.NormalizeDB({ glowWidth = "x" })
-check("glow width and offset default to 0", wd.glowWidth == 0 and wd.glowOffset == 0)
+local wd = ns.NormalizeDB({ glowWidth = -28, glowOffset = -4 })
+check("retired glow width and offset are dropped", wd.glowWidth == nil and wd.glowOffset == nil)
 check("glow coverage: full at the bar, none past the reach", ns.GlowCoverage(1, 24, 100) == 1 and ns.GlowCoverage(25, 24, 100) == 0)
 check("glow coverage falls monotonically", ns.GlowCoverage(6, 24, 100) > ns.GlowCoverage(12, 24, 100)
     and ns.GlowCoverage(12, 24, 100) > ns.GlowCoverage(20, 24, 100))

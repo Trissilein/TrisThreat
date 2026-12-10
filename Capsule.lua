@@ -42,8 +42,9 @@ function ns.Measure(parts)
         m.levelW = safeNumber(level.GetWidth, level)
         m.levelH = safeNumber(level.GetHeight, level)
         -- Forever anchors the badge to the bar's right edge, Retail to its left: read the side from the anchor.
-        local ok, _, _, relPoint = pcall(level.GetPoint, level, 1)
+        local ok, _, _, relPoint, offX = pcall(level.GetPoint, level, 1)
         m.levelRight = ok and type(relPoint) == "string" and relPoint:find("RIGHT") ~= nil
+        m.levelGap = ok and type(offX) == "number" and not issecretvalue(offX) and math.abs(offX) or 0
         if not (m.levelW and m.levelH) then m.levelShown = false end
     end
     return m
@@ -567,7 +568,7 @@ local function relativeRows(plates, db, role)
     for _, plate in ipairs(plates) do
         local unit = plateUnit(plate)
         if unit then
-            local row = { plate = plate, displayable = visiblePlate(plate) and shouldDisplay(unit, db) }
+            local row = { plate = plate, displayable = shouldDisplay(unit, db) }
             rows[unit] = row
             if role == "tank" and row.displayable then
                 local status = readStatus(unit)
@@ -585,12 +586,16 @@ local function relativeRows(plates, db, role)
                         if not row.offTank and owns == nil then
                             row.fallback = true
                         elseif not row.offTank and owns == true then
+                            -- A readable lead <= 0 while others are on the list: no next player either, same as alone.
+                            if not row.alone and readable and lead <= 0 then row.alone = true end
                             if row.alone then
-                                -- No comparison target: keep absolute full-green rendering.
-                                if not readable then row.fallback = true end
-                            elseif readable and lead > 0 then
-                                leads[unit] = lead
-                                if lead > maximum then maximum = lead end
+                                -- No comparison target: absolute full green, never a fallback marker (even if the lead is secret).
+                            elseif readable and lead > 0 and lead < math.huge then
+                                -- Only visible plates join the cohort (hidden ones must not shrink the others).
+                                if visiblePlate(plate) then
+                                    leads[unit] = lead
+                                    if lead > maximum then maximum = lead end
+                                end
                             else
                                 row.fallback = true
                             end
@@ -943,7 +948,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
     elseif event == "PLAYER_TARGET_CHANGED" then
         -- Target border on the badge, and the test element follows the target while the options are open.
         dirty = true
-        if ns.previewWanted and ns.previewWanted() then
+        if ns.nameplatePreviewWanted and ns.nameplatePreviewWanted() then
             C_Timer.After(0, ns.ShowPreview) -- the new target's plate exists one frame later
         end
     elseif event == "UNIT_AURA" then

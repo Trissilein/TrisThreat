@@ -18,6 +18,10 @@ local function stylePanel(panel, r, g, b)
     })
     panel:SetBackdropColor(r, g, b, 0.97)
     panel:SetBackdropBorderColor(0.52, 0.41, 0.2, 1)
+    local surface = panel:CreateTexture(nil, "BACKGROUND", nil, -1)
+    surface:SetPoint("TOPLEFT", 4, -4)
+    surface:SetPoint("BOTTOMRIGHT", -4, 4)
+    surface:SetColorTexture(r, g, b, 0.99)
     local marble = panel:CreateTexture(nil, "BACKGROUND", nil, 1)
     marble:SetAllPoints()
     marble:SetTexture("Interface\\FrameGeneral\\UI-Background-Marble")
@@ -41,38 +45,37 @@ end
 -- Hover help for every control, keyed by the control's label.
 local TIPS = {
     ["Auto adjust elements"] = "Moves the nameplate's name, raid icon, elite dragon, crowd-control icons or health text aside so nothing overlaps the element. Blizzard nameplates only.",
-    ["Color the number"] = "The threat number takes the threat color (green at 0 %, red at 100 %).",
-    ["Color the background"] = "The badge or segment background takes the threat color. With a colored number as well, the background uses a darker shade so the number stays readable.",
+    ["Color"] = "What takes the threat color (green at 0 %, red at 100 %). Number: the threat number. Background: the badge or segment background; with a colored number as well it uses a darker shade so the number stays readable. Both, or Off.",
     ["Color the health bar"] = "Colors only the filled part of the health bar. The empty track and the rest of the nameplate stay dark. Blizzard nameplates only.",
     ["Number on the strip"] = "Strip mode only: shows the threat number next to the right end of the thin threat bar. Off = the bar alone.",
     ["Safe glow color"] = "Choose the color used around the recommended enemy.",
     ["Role"] = "Decides the color direction. Automatic detects tanks by stance, form or aura, then by group role or specialization. As a tank, holding the enemy is green; otherwise it is red.",
-    ["Bars"] = "Relative mode compares strip lengths on visible enemies you hold. The longest strip marks your largest readable lead. An amber dot marks absolute scaling when a lead cannot be compared.",
+    ["Bars"] = "Relative mode compares strip lengths on visible enemies you hold. The longest strip marks your largest readable lead. A yellow dot marks absolute scaling when a lead cannot be compared.",
     ["Size"] = "Only for a freely dragged badge: scales it from half to double size.",
     ["Reset position"] = "Only for a freely dragged badge: back to the bar's top-left corner at normal size.",
-    ["Enable TrisThreat"] = "Turns TrisThreat on or off.",
-    ["Show solo"] = "Show TrisThreat when you are not in a party or raid.",
-    ["Show in group"] = "Show TrisThreat while grouped, including in the open world.",
+    ["Show threat bar"] = "Shows or hides the threat bar on nameplates.",
+    ["Show"] = "When the threat bar appears: always, only while you are not in a party or raid, or only while grouped (including in the open world).",
     ["Hide on trivial mobs"] = "No element on trivial or minor enemies.",
     ["Show minimap icon"] = "Shows the TrisThreat button on the minimap. Right-click the button to hide it.",
-    ["Write diagnostic log"] = "Logs safe-glow decisions, /tt safe and /tt dump to the TrisLogs file. Last 72 hours.",
     ["Preview threat"] = "Try a threat value: the preview above and your current target show it, no combat needed.",
     ["Off-tank"] = "Preview the off-tank color (blue, tanks only).",
     ["Reach"] = "How far the glow spreads outwards from the health bar.",
     ["Strength"] = "How bright the glow is right at the bar (its opacity).",
-    ["Width"] = "Glow wider (+) or narrower (-) at both ends. -90 to +40 px.",
-    ["Position"] = "Glow up (+) or down (-) from the top edge. -30 to +60 px.",
-    ["Feather"] = "How soft the edge is. 100 % fades smoothly over the whole reach; lower values stay bright longer and then fade faster.",
     ["Safe target glow"] = "Green glow on enemies a group tank holds with a clear lead while your threat is low. Not for tanks.",
+    ["Show threat list"] = "A list like the damage meter: who has how much threat on your current target. Drag its header to move it.",
+    ["Lock position"] = "The threat list cannot be dragged, and clicks go through it.",
 }
 
-local function addTooltip(widget, text)
+-- note (optional): function returning an extra line while the control is unavailable, else nil.
+local function addTooltip(widget, text, note)
     local tip = TIPS[text]
     if not (widget and tip) then return end
     widget:HookScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(L[text] or text, 1, 0.82, 0.2)
         GameTooltip:AddLine(L[tip] or tip, 0.9, 0.9, 0.9, true)
+        local extra = note and note()
+        if extra then GameTooltip:AddLine(L[extra] or extra, 1, 0.5, 0.3, true) end
         GameTooltip:Show()
     end)
     widget:HookScript("OnLeave", function() GameTooltip:Hide() end)
@@ -81,6 +84,12 @@ end
 local function onLayoutChanged()
     ns.ApplyLayout()
     if ns.RefreshOptions then ns.RefreshOptions() end
+end
+
+-- key: a top-level setting, or { "subTable", "name" } for a nested one (threatList).
+local function slot(key)
+    if type(key) == "table" then return TrisThreatDB[key[1]], key[2] end
+    return TrisThreatDB, key
 end
 
 local function checkbox(parent, text, x, y, key, after)
@@ -92,11 +101,12 @@ local function checkbox(parent, text, x, y, key, after)
     check:SetHitRectInsets(0, -(check.label:GetStringWidth() + 4), 0, 0)
     addTooltip(check, text)
     check:SetScript("OnClick", function(self)
-        TrisThreatDB[key] = self:GetChecked() and true or false
+        local t, k = slot(key)
+        t[k] = self:GetChecked() and true or false
         onLayoutChanged()
         if after then after() end
     end)
-    controls[#controls + 1] = function() check:SetChecked(TrisThreatDB[key] == true) end
+    controls[#controls + 1] = function() local t, k = slot(key); check:SetChecked(t[k] == true) end
     return check
 end
 
@@ -118,15 +128,17 @@ local function compactSlider(parent, text, x, y, key, low, high, step, suffix, a
     s:SetScript("OnValueChanged", function(_, value)
         if loading then return end
         value = math.floor(value / step + 0.5) * step
-        TrisThreatDB[key] = value
+        local t, k = slot(key)
+        t[k] = value
         valueText:SetText(("%g"):format(value) .. suffix)
         ns.ApplyLayout()
         if after then after() end
     end)
     controls[#controls + 1] = function()
+        local t, k = slot(key)
         loading = true
-        s:SetValue(TrisThreatDB[key])
-        valueText:SetText(("%g"):format(TrisThreatDB[key]) .. suffix)
+        s:SetValue(t[k])
+        valueText:SetText(("%g"):format(t[k]) .. suffix)
         loading = false
     end
     s.title = fs -- dimmed together with the slider when it is disabled
@@ -135,32 +147,69 @@ local function compactSlider(parent, text, x, y, key, low, high, step, suffix, a
     return s
 end
 
-local function dropdown(parent, text, x, y, key, choices)
+-- Dropdowns that fold two stored flags into one choice (the saved keys stay the same).
+-- Show: showSolo / showInGroup. "never" (both off, only from an old save) is displayed but not offered.
+function ns.ShowChoice(db)
+    if db.showSolo and db.showInGroup then return "always" end
+    if db.showSolo then return "solo" end
+    if db.showInGroup then return "group" end
+    return "never"
+end
+function ns.SetShowChoice(db, value)
+    db.showSolo = value == "always" or value == "solo"
+    db.showInGroup = value == "always" or value == "group"
+end
+-- Color: colorText / colorBackground.
+function ns.ColorChoice(db)
+    if db.colorText and db.colorBackground then return "both" end
+    if db.colorText then return "number" end
+    if db.colorBackground then return "background" end
+    return "off"
+end
+function ns.SetColorChoice(db, value)
+    db.colorText = value == "number" or value == "both"
+    db.colorBackground = value == "background" or value == "both"
+end
+local SHOW_KEY = { get = ns.ShowChoice, set = ns.SetShowChoice }
+local COLOR_KEY = { get = ns.ColorChoice, set = ns.SetColorChoice }
+
+-- The old Appearance / Role / Safe indicator / General sections are all inside Threat Bar now.
+local OLD_SECTIONS = { look = "threatBar", role = "threatBar", glow = "threatBar", general = "threatBar" }
+function ns.MigrateOpenSection(value) return OLD_SECTIONS[value] or value end
+
+-- key: a db key, or { get = function(db), set = function(db, value) } for a choice that spans several keys.
+-- A choice with hidden = true is shown as the current text but not offered in the menu.
+local function dropdown(parent, text, x, y, key, choices, note)
     local fs = label(parent, text)
     fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 2, y - 6)
     local dd = CreateFrame("Frame", nil, parent, "UIDropDownMenuTemplate")
     dd:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 64, y + 2)
     UIDropDownMenu_SetWidth(dd, COLW - 106)
+    local function get() if type(key) == "table" then return key.get(TrisThreatDB) end return TrisThreatDB[key] end
+    local function set(value) if type(key) == "table" then key.set(TrisThreatDB, value) else TrisThreatDB[key] = value end end
     local function textOf(value)
         for _, choice in ipairs(choices) do if choice.value == value then return L[choice.text] or choice.text end end
         return ""
     end
     UIDropDownMenu_Initialize(dd, function()
         for _, choice in ipairs(choices) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = L[choice.text] or choice.text
-            info.checked = TrisThreatDB[key] == choice.value
-            info.func = function()
-                TrisThreatDB[key] = choice.value
-                UIDropDownMenu_SetText(dd, textOf(choice.value))
-                onLayoutChanged()
+            if not choice.hidden then
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = L[choice.text] or choice.text
+                info.checked = get() == choice.value
+                info.func = function()
+                    set(choice.value)
+                    UIDropDownMenu_SetText(dd, textOf(choice.value))
+                    onLayoutChanged()
+                end
+                UIDropDownMenu_AddButton(info)
             end
-            UIDropDownMenu_AddButton(info)
         end
     end)
-    controls[#controls + 1] = function() UIDropDownMenu_SetText(dd, textOf(TrisThreatDB[key])) end
-    addTooltip(dd, text)
-    if dd.Button then addTooltip(dd.Button, text) end
+    controls[#controls + 1] = function() UIDropDownMenu_SetText(dd, textOf(get())) end
+    dd.title = fs -- dimmed together with the dropdown when it is disabled
+    addTooltip(dd, text, note)
+    if dd.Button then addTooltip(dd.Button, text, note) end
     return dd
 end
 
@@ -467,7 +516,8 @@ local function build()
 
     -- Preview row (own row, below the mock)
     local y = -202
-    label(frame, "Preview threat"):SetPoint("TOPLEFT", frame, "TOPLEFT", COL1 + 2, y)
+    local previewLabel = label(frame, "Preview threat")
+    previewLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", COL1 + 2, y)
     local previewSlider = CreateFrame("Slider", nil, frame, "OptionsSliderTemplate")
     previewSlider:SetPoint("TOPLEFT", frame, "TOPLEFT", COL1 + 130, y + 1)
     previewSlider:SetSize(300, 16)
@@ -488,7 +538,8 @@ local function build()
     local off = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
     off:SetSize(24, 24)
     off:SetPoint("TOPLEFT", frame, "TOPLEFT", COL2 + 176, y + 5)
-    label(frame, "Off-tank"):SetPoint("LEFT", off, "RIGHT", 2, 0)
+    local offLabel = label(frame, "Off-tank")
+    offLabel:SetPoint("LEFT", off, "RIGHT", 2, 0)
     addTooltip(off, "Off-tank")
     off:SetScript("OnClick", function(self)
         ns.previewOffTank = self:GetChecked() and true or false
@@ -499,11 +550,29 @@ local function build()
     -- Accordion under the preview: a header bar with +/-, the content below it. One section is open at a time (or none);
     -- opening one closes the other, and the content slides open and shut. The open one is remembered.
     local sections, SLIDE = {}, 14 -- SLIDE: how fast the height catches up (1/s)
-    local openKey = TrisThreatDB.openSection
-    if openKey == nil then openKey = "look" end
+    local openKey = ns.MigrateOpenSection(TrisThreatDB.openSection)
+    if openKey == nil then openKey = "threatBar" end
+    TrisThreatDB.openSection = openKey
+    -- The nameplate preview belongs to the Threat Bar section and shows only while it is open.
+    local function hasNameplatePreview()
+        return openKey == "threatBar"
+    end
+    ns.nameplatePreviewWanted = function() return frame:IsShown() and hasNameplatePreview() end
+    local previewParts = { mock.panel, previewLabel, previewSlider, mock.percentText }
+    -- The off-tank color exists for tanks only, so its checkbox shows only while the effective role is tank.
+    ns.offTankCheck = off
+    ns.UpdateOffTankCheck = function()
+        local shown = hasNameplatePreview() and ns.GetRole() == "tank"
+        off:SetShown(shown)
+        offLabel:SetShown(shown)
+    end
     local driver = CreateFrame("Frame", nil, frame)
     local function relayout()
-        local y, rest = -236, 246
+        local showPreview = hasNameplatePreview()
+        local y, rest = -46, 56
+        if showPreview then y, rest = -236, 246 end
+        for _, part in ipairs(previewParts) do part:SetShown(showPreview) end
+        ns.UpdateOffTankCheck()
         for _, sec in ipairs(sections) do
             sec.header:ClearAllPoints()
             sec.header:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, y)
@@ -551,36 +620,70 @@ local function build()
         box:SetClipsChildren(true) -- the content is cut off at the sliding edge
         local sec = { key = key, header = header, box = box, arrow = arrow, height = height,
             shown = key == openKey and height or 0 }
+        -- Content is built after the box exists, so its height is whatever the content needs.
+        sec.setHeight = function(h)
+            sec.height = h
+            box:SetHeight(h)
+            if key == openKey then sec.shown = h end
+        end
         header:SetScript("OnClick", function()
             openKey = openKey ~= key and key or false
             TrisThreatDB.openSection = openKey
+            if hasNameplatePreview() then ns.ShowPreview() else ns.HidePreview() end
             driver:SetScript("OnUpdate", function(_, elapsed) slide(elapsed) end)
         end)
         sections[#sections + 1] = sec
-        return box
+        return box, sec
     end
 
-    -- Appearance: where the element sits, how it is colored, free-position size.
-    local look = section("look", "Appearance", 168)
-    local drag = label(look, "Drag the element in the preview. Dots mark where it snaps: badge beside or above the bar, strip at the top or bottom center, segment in the bar ends. Anywhere else places it freely.", "GameFontNormalSmall")
-    drag:SetPoint("TOPLEFT", look, "TOPLEFT", COL1 + 2, -4)
+    -- Threat Bar: everything about the bar on the nameplates, in four groups. y runs down from the box top.
+    local bar, barSection = section("threatBar", "Threat Bar", 0)
+    local function heading(text, y)
+        local fs = label(bar, text, "GameFontNormalSmall")
+        fs:SetTextColor(1, 0.82, 0.2)
+        fs:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1 + 2, y)
+        local rule = bar:CreateTexture(nil, "ARTWORK")
+        rule:SetColorTexture(0.35, 0.29, 0.18, 0.7)
+        rule:SetHeight(1)
+        rule:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1, y - 14)
+        rule:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -COL1, y - 14)
+        return y - 20
+    end
+    local drag = label(bar, "Drag the element in the preview. Dots mark where it snaps: badge beside or above the bar, strip at the top or bottom center, segment in the bar ends. Anywhere else places it freely.", "GameFontNormalSmall")
+    drag:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1 + 2, -4)
     drag:SetWidth(WIDTH - 2 * COL1)
     drag:SetJustifyH("LEFT")
-    local yl = -38
-    for _, c in ipairs({ { "Auto adjust elements", "makeRoom" }, { "Color the number", "colorText" },
-        { "Color the background", "colorBackground" }, { "Color the health bar", "colorBar" },
-        { "Number on the strip", "stripText" } }) do
-        checkbox(look, c[1], COL1, yl, c[2]); yl = yl - 24
-    end
-    local legend = label(look, "Green at 0 % threat, red at 100 %. As a tank holding the enemy, it follows your lead: full and green with a big lead, shrinking and turning red as the next player closes in.", "GameFontNormalSmall")
-    legend:SetPoint("TOPLEFT", look, "TOPLEFT", COL2 + 2, -38)
+
+    local y = heading("Visibility", -36)
+    checkbox(bar, "Show threat bar", COL1, y, "enabled")
+    checkbox(bar, "Hide on trivial mobs", COL2, y, "hideTrivial")
+    y = y - 26
+    dropdown(bar, "Show", COL1, y, SHOW_KEY, {
+        { value = "always", text = "Always" }, { value = "solo", text = "Solo only" },
+        { value = "group", text = "Group only" }, { value = "never", text = "Never", hidden = true },
+    })
+    y = heading("Look", y - 38)
+    local lookTop = y
+    checkbox(bar, "Auto adjust elements", COL1, y, "makeRoom")
+    y = y - 26
+    dropdown(bar, "Color", COL1, y, COLOR_KEY, {
+        { value = "number", text = "Number" }, { value = "background", text = "Background" },
+        { value = "both", text = "Both" }, { value = "off", text = "Off" },
+    })
+    y = y - 32
+    checkbox(bar, "Color the health bar", COL1, y, "colorBar")
+    y = y - 26
+    checkbox(bar, "Number on the strip", COL1, y, "stripText")
+    y = y - 26
+    local legend = label(bar, "Green at 0 % threat, red at 100 %. As a tank holding the enemy, it follows your lead: full and green with a big lead, shrinking and turning red as the next player closes in.", "GameFontNormalSmall")
+    legend:SetPoint("TOPLEFT", bar, "TOPLEFT", COL2 + 2, lookTop)
     legend:SetWidth(COLW)
     legend:SetJustifyH("LEFT")
-    local size = compactSlider(look, "Size", COL2, -104, "scale", 0.5, 2, 0.1, "", ns.RefreshMock)
+    local size = compactSlider(bar, "Size", COL2, lookTop - 62, "scale", 0.5, 2, 0.1, "", ns.RefreshMock)
     floatingOnly[#floatingOnly + 1] = size
-    local reset = CreateFrame("Button", nil, look, "UIPanelButtonTemplate")
+    local reset = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
     reset:SetSize(140, 22)
-    reset:SetPoint("TOPLEFT", look, "TOPLEFT", COL2, -130)
+    reset:SetPoint("TOPLEFT", bar, "TOPLEFT", COL2, lookTop - 88)
     reset:SetText(L["Reset position"])
     addTooltip(reset, "Reset position")
     reset:SetScript("OnClick", function()
@@ -589,14 +692,27 @@ local function build()
     end)
     floatingOnly[#floatingOnly + 1] = reset
 
-    -- Safe indicator controls: the recommendation glow stays outside the health bar.
-    local glowBox = section("glow", "Safe indicator", 130)
-    checkbox(glowBox, "Safe target glow", COL1, -6, "safeGlow", function() ns.FlashGlow("safe") end)
-    yl = -34
+    y = heading("Role", y - 6)
+    dropdown(bar, "Role", COL1, y, "role", {
+        { value = "auto", text = "Automatic" }, { value = "tank", text = "Tank" },
+        { value = "damage", text = "Damage dealer" }, { value = "healer", text = "Healer" },
+    })
+    ns.barsDropdown = dropdown(bar, "Bars", COL2, y, "threatScale", {
+        { value = "absolute", text = "Absolute" }, { value = "relative", text = "Relative" },
+    }, function() if ns.GetRole() ~= "tank" then return "Only used while your role is Tank." end end)
+    y = y - 34
+    ns.detectedText = label(bar, "", "GameFontNormalSmall")
+    ns.detectedText:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1 + 2, y)
+    ns.detectedText:SetWidth(WIDTH - 2 * COL1)
+    ns.detectedText:SetJustifyH("LEFT")
 
-    local safeColorButton = CreateFrame("Button", nil, glowBox, "UIPanelButtonTemplate")
+    -- Safe glow: the recommendation glow stays outside the health bar.
+    y = heading("Safe glow", y - 24)
+    checkbox(bar, "Safe target glow", COL1, y, "safeGlow", function() ns.FlashGlow("safe") end)
+
+    local safeColorButton = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
     safeColorButton:SetSize(92, 22)
-    safeColorButton:SetPoint("TOPLEFT", glowBox, "TOPLEFT", COL1 + 2, yl)
+    safeColorButton:SetPoint("TOPLEFT", bar, "TOPLEFT", COL2 + 2, y - 1)
     safeColorButton:SetText("")
     safeColorButton.caption = safeColorButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     safeColorButton.caption:SetPoint("CENTER", safeColorButton, "CENTER", 4, 0)
@@ -639,35 +755,17 @@ local function build()
         safeColorButton.swatch:SetVertexColor(color[1], color[2], color[3], 1)
     end
 
+    y = y - 30
     -- Reach controls only the outside glow; the glow ring never crosses the health-bar rectangle.
-    local sliders = { { "Reach", "glowReach", 10, 80, 2, " px", COL1, -68 }, { "Strength", "glowStrength", 10, 100, 5, " %", COL1, -96 },
-        { "Width", "glowWidth", -90, 40, 2, " px", COL2, -68 }, { "Position", "glowOffset", -30, 60, 2, " px", COL2, -96 } }
-    for _, s in ipairs(sliders) do
-        compactSlider(glowBox, s[1], s[7], s[8], s[2], s[3], s[4], s[5], s[6], function() ns.FlashGlow(ns.glowKind, true) end)
+    for _, g in ipairs({ { "Reach", "glowReach", 10, 80, 2, " px", COL1 }, { "Strength", "glowStrength", 10, 100, 5, " %", COL2 } }) do
+        compactSlider(bar, g[1], g[7], y, g[2], g[3], g[4], g[5], g[6], function() ns.FlashGlow(ns.glowKind, true) end)
     end
+    barSection.setHeight(-y + 24)
 
-    -- Role: color direction and the detected role.
-    local roleBox = section("role", "Role and value", 62)
-    dropdown(roleBox, "Role", COL1, -8, "role", {
-        { value = "auto", text = "Automatic" }, { value = "tank", text = "Tank" },
-        { value = "damage", text = "Damage dealer" }, { value = "healer", text = "Healer" },
-    })
-    dropdown(roleBox, "Bars", COL2, -8, "threatScale", {
-        { value = "absolute", text = "Absolute" }, { value = "relative", text = "Relative" },
-    })
-    ns.detectedText = label(roleBox, "", "GameFontNormalSmall")
-    ns.detectedText:SetPoint("TOPLEFT", roleBox, "TOPLEFT", COL1 + 2, -44)
-    ns.detectedText:SetWidth(WIDTH - 2 * COL1)
-    ns.detectedText:SetJustifyH("LEFT")
-
-    local general = section("general", "General", 86)
-    checkbox(general, "Enable TrisThreat", COL1, -6, "enabled")
-    checkbox(general, "Show solo", COL1, -32, "showSolo")
-    checkbox(general, "Show in group", COL1, -58, "showInGroup")
-    checkbox(general, "Hide on trivial mobs", COL2, -6, "hideTrivial")
+    local general = section("general", "General", 34)
     -- The minimap flag lives in a sub-table and is stored inverted (hide), so this box is built by hand.
     local mini = CreateFrame("CheckButton", nil, general, "UICheckButtonTemplate")
-    mini:SetPoint("TOPLEFT", general, "TOPLEFT", COL2 - 2, -32)
+    mini:SetPoint("TOPLEFT", general, "TOPLEFT", COL1 - 2, -6)
     mini:SetSize(24, 24)
     label(general, "Show minimap icon"):SetPoint("LEFT", mini, "RIGHT", 2, 0)
     addTooltip(mini, "Show minimap icon")
@@ -676,7 +774,6 @@ local function build()
         if ns.ApplyMinimap then ns.ApplyMinimap() end
     end)
     frame.minimapShow = mini
-    checkbox(general, "Write diagnostic log", COL2, -58, "debugLog")
 
     local manaBox = section("manaGo", "ManaGo", ns.ManaGoOptionsHeight)
     local refreshManaGo = ns.BuildManaGoOptions(manaBox)
@@ -686,12 +783,28 @@ local function build()
     end
     controls[#controls + 1] = ns.RefreshManaGoOptions
 
+    local listBox = section("threatList", "Threat list", 42)
+    checkbox(listBox, "Show threat list", COL1, -6, { "threatList", "enabled" }, ns.RefreshThreatList)
+    local listSettings = CreateFrame("Button", nil, listBox, "UIPanelButtonTemplate")
+    listSettings:SetSize(174, 24)
+    listSettings:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL2, -5)
+    listSettings:SetText(L["Threat list options"])
+    listSettings:SetScript("OnClick", function() ns.OpenThreatListOptions() end)
+
+    local order = { threatBar = 1, threatList = 2, manaGo = 3, general = 4 }
+    table.sort(sections, function(a, b) return order[a.key] < order[b.key] end)
     relayout()
 
-    frame:SetScript("OnHide", ns.HidePreview)
+    frame:SetScript("OnHide", function()
+        ns.HidePreview()
+        ns.RefreshThreatList()
+        if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles hide again
+    end)
     frame:SetScript("OnShow", function()
         ns.RefreshMock()
-        ns.ShowPreview() -- test mode: the target gets the element without combat
+        if hasNameplatePreview() then ns.ShowPreview() end
+        ns.RefreshThreatList()
+        if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles show while the settings are open
     end)
 end
 
@@ -715,7 +828,14 @@ local function refresh()
     end
     local floating = TrisThreatDB.mode == "floating"
     for _, control in ipairs(floatingOnly) do setEnabled(control, floating) end
+    if ns.barsDropdown then -- relative bars only exist for tanks
+        local tank = ns.GetRole() == "tank"
+        local toggle = tank and UIDropDownMenu_EnableDropDown or UIDropDownMenu_DisableDropDown
+        if toggle then toggle(ns.barsDropdown) end
+        setEnabled(ns.barsDropdown, tank)
+    end
     ns.RefreshMock()
+    if ns.UpdateOffTankCheck then ns.UpdateOffTankCheck() end
     if frame.minimapShow then frame.minimapShow:SetChecked(not TrisThreatDB.minimap.hide) end
 end
 ns.RefreshOptions = refresh
@@ -794,10 +914,17 @@ local function dumpNameplate()
     ns.DebugLog("dump", "build " .. tostring((select(4, GetBuildInfo()))) .. ", " .. #out .. " elements")
     for _, line in ipairs(out) do ns.DebugLog("dump", line) end
     print("|cffe0ad3dTrisThreat|r: dumped " .. #out .. " nameplate elements. "
-        .. (TrisThreatDB.debugLog and "/reload to save them." or "Not saved: tick 'Write diagnostic log' first."))
+        .. (TrisThreatDB.debugLog and "/reload to save them." or L["Not saved: turn logging on with /tt log first."]))
+end
+
+-- /tt log: toggles the diagnostic log (safe-glow decisions, /tt safe, /tt dump -> TrisLogs file, last 72 hours).
+local function toggleLog()
+    TrisThreatDB.debugLog = TrisThreatDB.debugLog ~= true
+    print("|cffe0ad3dTrisThreat|r: " .. (TrisThreatDB.debugLog and L["Diagnostic log on."] or L["Diagnostic log off."]))
 end
 
 SlashCmdList["TRISTHREAT"] = function(message)
+    if (message or ""):lower():match("^%s*log") then toggleLog(); return end
     if (message or ""):lower():match("^%s*dump") then dumpNameplate(); return end
     if (message or ""):lower():match("^%s*safe") then ns.SafeReport(); return end
     if (message or ""):lower():match("^%s*probe") then

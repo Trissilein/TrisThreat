@@ -22,8 +22,6 @@ ns.defaults = {
     threatScale = "absolute",
     colorBar = false,    -- also tint the nameplate health bar
     glowReach = 40,      -- glow size outwards from the bar, in px (10..80)
-    glowWidth = 0,       -- glow width: px added to (or, negative, taken from) each side of the bar (-90..40)
-    glowOffset = 0,      -- glow height above the bar's top edge, in px (-30..60)
     glowStrength = 90,   -- glow brightness at the bar, percent (10..100)
     glowFeather = 100,   -- softness: 100 = fades over the whole reach, low = bright almost to a hard edge (5..100)
     safeGlow = true,     -- green halo on each tank's target while your threat is low (non-tanks only)
@@ -32,7 +30,7 @@ ns.defaults = {
     showInGroup = true,
     showSolo = true,
     hideTrivial = true,
-    debugLog = true,     -- diagnostic log (safe-glow decisions, /tt safe, /tt dump) in the TrisLogs file; on by default
+    debugLog = false,    -- diagnostic log (safe-glow decisions, /tt safe, /tt dump) in the TrisLogs file; off by default, /tt log toggles
     minimap = { hide = false },
 }
 
@@ -46,7 +44,7 @@ local function clamp(value, low, high, fallback)
     return math.max(low, math.min(high, value))
 end
 
--- Diagnostic log line, only when "Write diagnostic log" is ticked (LogStore.lua, saved by the TrisLogs addon).
+-- Diagnostic log line, only while the log is on (/tt log) (LogStore.lua, saved by the TrisLogs addon).
 function ns.DebugLog(stream, text)
     if ns.Log and TrisThreatDB and TrisThreatDB.debugLog == true then ns.Log.Add(stream, text) end
 end
@@ -80,8 +78,7 @@ function ns.NormalizeDB(db)
         clamp(safeColor[3], 0, 1, d.safeGlowColor[3]),
     }
     db.glowReach = math.floor(clamp(db.glowReach, 10, 80, d.glowReach) + 0.5)
-    db.glowWidth = math.floor(clamp(db.glowWidth, -90, 40, d.glowWidth) + 0.5)
-    db.glowOffset = math.floor(clamp(db.glowOffset, -30, 60, d.glowOffset) + 0.5)
+    db.glowWidth, db.glowOffset = nil, nil -- retired sliders: a stale value narrowed/lowered the glow off the name
     db.glowStrength = math.floor(clamp(db.glowStrength, 10, 100, d.glowStrength) + 0.5)
     db.glowFeather = math.floor(clamp(db.glowFeather, 5, 100, d.glowFeather) + 0.5)
     local legacyOnlyInstances = db.onlyInstances == true
@@ -93,6 +90,7 @@ function ns.NormalizeDB(db)
     db.minimap = type(db.minimap) == "table" and db.minimap or {}
     db.minimap.hide = db.minimap.hide == true
     if ns.NormalizeManaGo then db.manaGo = ns.NormalizeManaGo(db.manaGo) end
+    if ns.NormalizeThreatList then db.threatList = ns.NormalizeThreatList(db.threatList) end
     return db
 end
 

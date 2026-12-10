@@ -1,5 +1,38 @@
 # TrisThreat
 
+## 0.4.0
+
+### Added
+
+- Threat list: a window in the style of Blizzard's Damage Meter that lists everyone in your group (and their pets) by threat on your target, with a class or spec icon, a bar and the percentage. Drag the window to move it, drag the corner grip to resize it, and open its options from the gear. The options mirror Blizzard's own: style (default, bordered, thin), numbers (compact or complete), size, bar height, padding, transparency, background, text size, visibility (always, in combat, hidden), spec icon, class color, revert changes, reset position, lock position and a test mode. Turn it on under **Threat list** in the settings.
+- Threat list modes: **Sorted** re-orders the rows live. **Interactive** is for healers: every group member gets a row that you can left-click to target them, and mouseover and click-casting addons work on the rows. Interactive mode freezes the row order when combat starts, because the game does not allow secure buttons to change in combat; the bars and numbers keep updating, and players who join appear after combat. Interactive mode shows the first attackable unit among your target, focus and your target's target.
+- ManaGo, rebuilt: a glossy mana "bubble" per healer or character. The color changes smoothly from red (below a third of mana) through yellow to green; the mana bar next to it is always blue and marked at one third and two thirds. Names are class-colored.
+- ManaGo is edited on the bubble itself. Out of combat, hover a bubble for buttons beside it: add a bubble, remove it (from bubble 2 on), resize it, and move the bar or the name to another side. Click the name to pick which group member it shows. Right-click locks all bubbles.
+- ManaGo low-mana warning: when a bubble drops into the red it flashes three times and plays a sound, and flashes and plays it once more when combat ends if it is still red. Pick the sound (None, Raid warning, Alarm, Ready check, Ping) and test it with the Play button. Only one sound plays per 1.5 seconds, however many bubbles turn red.
+- ManaGo visibility: show the bubbles always or only in combat (they stay visible while the settings window is open, so you can still edit them).
+- ManaGo can show your group's healers automatically (on by default; a bubble you remove stays gone until the next session).
+- Tanks: the **Bars** setting (Absolute or Relative) lets the bar fill show each enemy's lead relative to the largest readable lead on the visible nameplates. A small yellow dot on the strip marks an enemy whose lead cannot be read and is shown on the absolute scale instead.
+- ManaGo warning sound: choose the sound channel (Master, Effects, Music, Ambience, Dialog) and a volume. A volume below 100 % lowers that channel briefly while the sound plays and then restores your own setting.
+- Titan Panel and other LibDataBroker displays show the current mode next to TrisThreat, e.g. "Tank · Relative" ("*" means the role is set by hand).
+- `/tt log` turns the diagnostic log on or off.
+
+### Fixed
+
+- The safe glow is centered under the enemy's name again: it now spans the health bar and the level badge, the same span the name is centered on. Old saved glow width and position values from the removed sliders no longer narrow or lower it.
+- Threat list text sizes render sharp at every size instead of scaling the 100 % font.
+
+### Changed
+
+- Settings window reorganized into four sections: Threat Bar (Visibility, Look, Role, Safe glow), Threat List, ManaGo and General. The nameplate preview shows while the Threat Bar section is open.
+- The two Solo/Group checkboxes are one **Show** dropdown (Always, Solo only, Group only), and the number and background color options are one **Color** dropdown. The "Enable TrisThreat" checkbox is now **Show threat bar** in the Visibility group.
+- The safe glow has two sliders (Reach and Strength) instead of five; width, height and feather keep their defaults.
+- The diagnostic log is off by default (it was on). Turn it on with `/tt log`; while it is off, `/tt safe` and `/tt dump` print to chat but do not save a log. The "Write diagnostic log" checkbox is gone.
+
+### Limits
+
+- Threat values are secret values in WoW Forever. The threat list can only sort when every value is readable. If any value is secret it falls back to an unsorted list: the player holding the enemy first, then group order. The numbers still show, rounded to a whole percent.
+- ManaGo cannot compare other players' mana in combat or in instances (the values are secret there). The bubble still shows the right color and bar, and a red bubble pulses, but the three-time flash and the warning sound need a readable value: they work for your own bubble and out of combat.
+
 ## 0.3.0
 
 - `/tt safe`, `/tt dump` and the safe-glow on/off events write to a bounded log (`TrisThreatLogDB`: 72 hours, capped) that the separate TrisLogs addon saves to its own file; the settings file no longer holds diagnostics. The log records every change of the safe-glow decision per nameplate (role and why, tank, threat status, lead, tank target, verdict) without any command; the option "Write diagnostic log" (on by default) switches it off.

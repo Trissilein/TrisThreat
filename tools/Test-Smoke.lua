@@ -70,7 +70,16 @@ _G.C_CurveUtil = { CreateColorCurve = function()
             local best = points[1][2]; for _, p in ipairs(points) do if x >= p[1] then best = p[2] end end; return best
         end }
 end }
-_G.Enum = { LuaCurveType = { Linear = 1 } }
+_G.C_CurveUtil.CreateCurve = function() -- float curve: Step takes the value of the last point at or below x
+    local points, kind = {}, nil
+    return { SetType = function(_, k) kind = k end, AddPoint = function(_, x, y) points[#points + 1] = { x, y } end,
+        points = points, GetKind = function() return kind end,
+        Evaluate = function(_, x)
+            assert(not (_G.issecretvalue and _G.issecretvalue(x)), "mock curve got a secret input")
+            local best = points[1][2]; for _, p in ipairs(points) do if x >= p[1] then best = p[2] end end; return best
+        end }
+end
+_G.Enum = { LuaCurveType = { Linear = 1, Step = 2 } }
 _G.C_Texture = { GetAtlasInfo = function() return {} end }
 _G.C_Timer = { After = function(_, fn) fn() end }
 _G.C_StringUtil = { RoundToNearestString = function(v)
@@ -82,6 +91,8 @@ _G.UIDropDownMenu_Initialize = function(_, fn) fn() end
 _G.UIDropDownMenu_CreateInfo = function() return {} end
 _G.UIDropDownMenu_AddButton = function() end
 _G.UIDropDownMenu_SetText = function() end
+_G.UIDropDownMenu_EnableDropDown = function(dd) rawset(dd, "__ddEnabled", true) end
+_G.UIDropDownMenu_DisableDropDown = function(dd) rawset(dd, "__ddEnabled", false) end
 _G.SlashCmdList = {}
 _G.InCombatLockdown = function() return false end
 local clock = 0
@@ -125,7 +136,8 @@ TrisThreatDB = ns.NormalizeDB({})
 do
     local createWidget = ns.CreateManaGoWidget
     local raid, party = false, false
-    local units = { player = { "Player-1", "Self", "DAMAGER" } }
+    -- units[token] = { name, realm (nil = home realm), role, class }
+    local units = { player = { "Self", nil, "DAMAGER", "MAGE" } }
     local power, protectedUnit = 0.75, nil
     local widgets = {}
     local function mockGlobal(name, fn)
@@ -138,11 +150,11 @@ do
         mockGlobal("IsInGroup", function() return raid or party end),
         mockGlobal("GetNumGroupMembers", function() return 5 end),
         mockGlobal("GetNumSubgroupMembers", function() return 2 end),
+        mockGlobal("GetNormalizedRealmName", function() return "Home" end),
         mockGlobal("UnitExists", function(unit) return units[unit] ~= nil end),
         mockGlobal("UnitIsPlayer", function(unit) return units[unit] ~= nil end),
-        mockGlobal("UnitCanAssist", function(_, unit) return units[unit] ~= nil end),
-        mockGlobal("UnitGUID", function(unit) return units[unit] and units[unit][1] end),
-        mockGlobal("UnitName", function(unit) return units[unit] and units[unit][2] end),
+        mockGlobal("UnitFullName", function(unit) local u = units[unit]; if u then return u[1], u[2] end end),
+        mockGlobal("UnitClass", function(unit) local u = units[unit]; if u then return u[4], u[4], 1 end end),
         mockGlobal("UnitGroupRolesAssigned", function(unit) return units[unit] and units[unit][3] end),
         mockGlobal("UnitIsUnit", function(a, b) return units[a] and units[b] and units[a][1] == units[b][1] end),
         mockGlobal("UnitPowerMax", function() return 5000 end),
@@ -158,7 +170,12 @@ do
         widget.Hide = function(self) self.shown = false end
         widget.bar.SetValue = function(self, value) self.value = value end
         widget.light.SetVertexColor = function(self, r, g, b) self.rgb = { r, g, b } end
-        widget.SetPoint = function(self, point) self.point = point end
+        widget.name.SetText = function(self, value) self.text = value end
+        for _, key in ipairs({ "plus", "close", "grip", "dockBar", "dockName", "lockIcon" }) do
+            widget[key].SetShown = function(self, value) self.shown = value end
+            widget[key].SetPoint = function(self, point, rel, relPoint, x, y) self.at = { point, rel, relPoint, x, y } end
+        end
+        widget.zone.SetScale = function(self, value) self.scale = value end
         return widget
     end
     local function visible()
@@ -166,86 +183,412 @@ do
         for _, widget in ipairs(widgets) do if widget.shown then count = count + 1 end end
         return count
     end
+    local function near(a, b) return math.abs(a - b) < 1e-9 end
 
-    local cfg = TrisThreatDB.manaGo
-    check("ManaGo defaults off with four per line", not cfg.enabled and cfg.group.perLine == 4)
-    local perLine, gridWidth, gridHeight = ns.GetManaGoGrid(40, { perLine = 40, direction = "horizontal" }, 640, 480)
-    check("ManaGo wraps a full raid to fit the screen", perLine == 5 and gridWidth <= 640 and gridHeight <= 480)
-    local function matches(percent, index)
-        local r, g, b = ns.GetManaGoColor(percent, cfg)
-        local expected = cfg.colors[index]
-        return r == expected[1] and g == expected[2] and b == expected[3]
+    -- Color: fixed ramp, same formula as the curve.
+    local stops = ns.MANAGO_STOPS
+    check("ManaGo ramp is 0 red, 33 orange, 50 yellow, 66 light green, 100 green",
+        #stops == 5 and stops[1][1] == 0 and stops[2][1] == 0.33 and stops[3][1] == 0.5 and stops[4][1] == 0.66 and stops[5][1] == 1)
+    local stopsOK = true
+    for _, s in ipairs(stops) do
+        local r, g, b = ns.GetManaGoColor(s[1] * 100)
+        stopsOK = stopsOK and near(r, s[2]) and near(g, s[3]) and near(b, s[4])
     end
-    check("ManaGo defaults preserve inclusive yellow boundaries", matches(24.99, 1) and matches(25, 2)
-        and matches(75, 2) and matches(75.01, 3))
-    cfg.thresholds = { 10, 25, 55, 75 }
-    cfg = ns.NormalizeManaGo(cfg)
-    check("ManaGo persists additional threshold nodes and colors", #cfg.thresholds == 4 and #cfg.colors == 5)
-    cfg.thresholds, cfg.colors = nil, nil
-    ns.NormalizeManaGo(cfg)
+    check("ManaGo color hits every stop exactly", stopsOK)
+    local mr, mg, mb = ns.GetManaGoColor(16.5)
+    check("ManaGo color blends linearly between stops", near(mr, (stops[1][2] + stops[2][2]) / 2)
+        and near(mg, (stops[1][3] + stops[2][3]) / 2) and near(mb, (stops[1][4] + stops[2][4]) / 2))
+    local lr = ns.GetManaGoColor(-20)
+    local hr = ns.GetManaGoColor(250)
+    check("ManaGo color clamps out-of-range percents", near(lr, stops[1][2]) and near(hr, stops[5][2]))
+    local sr, sg = ns.GetManaGoColor(SECRET)
+    check("ManaGo color of a secret value is grey, no error", sr == 0.5 and sg == 0.5)
+    check("ManaGo bar color is mana blue", ns.MANAGO_BAR_COLOR[3] > 0.9 and ns.MANAGO_BAR_COLOR[1] < 0.3)
+
+    -- Curve points: Linear, one point per stop.
+    local curves, createCurve = {}, _G.C_CurveUtil.CreateColorCurve
+    _G.C_CurveUtil.CreateColorCurve = function()
+        local c = createCurve()
+        local setType, addPoint = c.SetType, c.AddPoint
+        c.points = {}
+        c.SetType = function(self, kind) self.type = kind; return setType(self, kind) end
+        c.AddPoint = function(self, x, color) self.points[#self.points + 1] = { x, color }; return addPoint(self, x, color) end
+        curves[#curves + 1] = c
+        return c
+    end
+    local built = ns.BuildManaGoCurve()
+    _G.C_CurveUtil.CreateColorCurve = createCurve
+    local pointsOK = built ~= nil and built.type == Enum.LuaCurveType.Linear and #built.points == 5
+    for i, s in ipairs(stops) do
+        local p = built and built.points[i]
+        pointsOK = pointsOK and p and p[1] == s[1] and p[2].r == s[2] and p[2].g == s[3] and p[2].b == s[4]
+    end
+    check("ManaGo curve is Linear with the five ramp points", pointsOK)
+
+    -- Name-Realm identity.
+    check("ManaGo key adds the home realm", ns.ManaGoKey("Bob", nil, "Home") == "Bob-Home" and ns.ManaGoKey("Bob", "", "Home") == "Bob-Home")
+    check("ManaGo key keeps a foreign realm and drops its spaces", ns.ManaGoKey("Bob", "Other Realm", "Home") == "Bob-OtherRealm")
+    check("ManaGo key rejects a protected name", ns.ManaGoKey(SECRET, nil, "Home") == nil)
+
+    party = true
+    units.party1 = { "Healer", "Other Realm", "HEALER", "PRIEST" }
+    units.party2 = { "Mage", nil, "DAMAGER", "MAGE" }
+    local candidates = ns.GetManaGoCandidates()
+    local healer = ns.ResolveManaGo("Healer-OtherRealm", candidates)
+    check("ManaGo resolves Name-Realm to the group unit", #candidates == 3 and healer and healer.unit == "party1"
+        and healer.role == "HEALER" and healer.class == "PRIEST" and ns.ResolveManaGo("Self-Home", candidates).unit == "player")
+    units.party1, units.party2 = units.party2, units.party1
+    healer = ns.ResolveManaGo("Healer-OtherRealm", ns.GetManaGoCandidates())
+    check("ManaGo resolves the same name after the roster tokens moved", healer and healer.unit == "party2")
+    check("ManaGo does not resolve a name that left the group or an empty assignment",
+        ns.ResolveManaGo("Gone-Home", candidates) == nil and ns.ResolveManaGo(nil, candidates) == nil)
+    units.party1, units.party2 = units.party2, units.party1
+
+    -- Migration: the old shape is dropped, one start bubble points at the player.
+    local old = { enabled = true, auto = false, dock = "left", hidden = { a = true }, manual = { player = true },
+        widgets = { x = {} }, group = { x = 1, perLine = 4 }, thresholds = { 25, 75 }, colors = { { 1, 0, 0 } } }
+    local migrated = ns.NormalizeManaGo(old)
+    check("ManaGo migration drops hidden/manual/widgets/group/dock/thresholds/colors", migrated == old
+        and old.hidden == nil and old.manual == nil and old.widgets == nil and old.group == nil and old.dock == nil
+        and old.thresholds == nil and old.colors == nil)
+    check("ManaGo migration keeps enable/auto and adds one start bubble for the player",
+        old.enabled == true and old.auto == false and #old.lights == 1 and old.lights[1].who == "Self-Home"
+        and old.lights[1].scale == 1 and old.lights[1].bar == "bottom" and old.lights[1].name == "top")
+    local fresh = ns.NormalizeManaGo(nil)
+    check("ManaGo defaults: off, auto on, unlocked, one bubble", fresh.enabled == false and fresh.auto == true
+        and fresh.locked == false and #fresh.lights == 1)
+    local repaired = ns.NormalizeManaGo({ lights = { { who = "A-B", x = "bad", scale = 9, bar = "zzz", name = 5 }, "junk" } })
+    local rl = repaired.lights[1]
+    check("ManaGo repairs broken bubble fields and drops junk entries", #repaired.lights == 1 and rl.who == "A-B"
+        and rl.x == 0 and rl.scale == 2 and rl.bar == "bottom" and rl.name == "top")
+    local again = ns.NormalizeManaGo(old)
+    check("ManaGo normalization is idempotent", again.lights == old.lights and #old.lights == 1)
+
+    -- Controls: the x exists only from bubble 2 on, nothing editable while locked.
+    local c1, c2 = ns.ManaGoControls(1, 3, false), ns.ManaGoControls(2, 3, false)
+    check("ManaGo x is hidden on bubble 1 and offered on bubble 2+", c1.close == false and c2.close == true
+        and ns.ManaGoControls(7, 9, false).close == true)
+    local locked = ns.ManaGoControls(2, 3, true)
+    check("ManaGo lock removes plus, x, resize and arrows", not locked.plus and not locked.close and not locked.size
+        and not locked.dock and locked.lock and c2.plus and c2.size and c2.dock and not c2.lock)
+    check("ManaGo stops adding bubbles at the limit", ns.ManaGoControls(2, 20, false).plus == false)
+
+    -- Dock: same side vocabulary and gaps as the nameplate badge layout, centered on the bubble.
+    local function dock(side) local p, rp, x, y = ns.ManaGoDock(side); return p, rp, x, y end
+    local tp, trp, _, ty = dock("top")
+    local bp, brp, _, by = dock("bottom")
+    local lp, lrp, lx = dock("left")
+    local rp2, rrp, rx = dock("right")
+    check("ManaGo dock anchors centered on every side", tp == "BOTTOM" and trp == "TOP" and ty > 0 and bp == "TOP" and brp == "BOTTOM" and by < 0
+        and lp == "RIGHT" and lrp == "LEFT" and lx == -ns.BADGE_GAP and rp2 == "LEFT" and rrp == "RIGHT" and rx == ns.BADGE_GAP)
+
+    -- Bubbles in the world.
+    local cfg = TrisThreatDB.manaGo
+    cfg.enabled = true
+    party = false -- solo first
+    power = 0
+    ns.RefreshManaGo()
+    check("ManaGo shows the start bubble on the player", visible() == 1 and widgets[1].shown and widgets[1].name.text == "Self")
+    check("ManaGo lens is red at zero mana", widgets[1].bar.value == 0 and widgets[1].light.rgb[1] == stops[1][2]
+        and widgets[1].light.rgb[2] == stops[1][3])
+    check("ManaGo bubble 1 offers no x", widgets[1].close.shown == false and widgets[1].plus.shown == true)
+
+    -- Auto: the healer who has no bubble gets a temporary one, with an x.
+    raid, party = false, true
+    power, protectedUnit = 0.75, nil
+    ns.RefreshManaGo()
+    check("ManaGo auto adds a temporary bubble for a healer", visible() == 2 and #cfg.lights == 1 and widgets[2].shown
+        and widgets[2].close.shown == true)
+    local r75, g75 = ns.GetManaGoColor(75)
+    check("ManaGo readable power colors the lens by the ramp", near(widgets[1].light.rgb[2], g75) and widgets[1].bar.value == 0.75)
+    protectedUnit = "party1"
+    ns.RefreshManaGo()
+    check("ManaGo forwards protected power to the bar and takes the curve color",
+        widgets[2].bar.value == SECRET and widgets[2].light.rgb ~= nil and widgets[2].light.rgb[1] == stops[4][2])
+    protectedUnit = nil
+    cfg.auto = false
+    ns.RefreshManaGo()
+    check("ManaGo auto off removes the temporary bubble", visible() == 1)
+    cfg.auto = true
+
+    -- Touching a temporary bubble saves it as a real one.
+    ns.RefreshManaGo()
+    local shownBefore = visible()
+    widgets[2].dockName.__script_OnClick(widgets[2].dockName)
+    check("ManaGo saves a temporary bubble when its name arrow is clicked", #cfg.lights == 2 and cfg.lights[2].who == "Healer-OtherRealm"
+        and cfg.lights[2].name == "right" and visible() == shownBefore)
+    widgets[2].dockBar.__script_OnClick(widgets[2].dockBar)
+    check("ManaGo bar arrow steps clockwise", cfg.lights[2].bar == "left")
+    widgets[2].plus.__script_OnClick(widgets[2].plus)
+    check("ManaGo plus adds an unassigned bubble beside it", #cfg.lights == 3 and cfg.lights[3].who == nil
+        and cfg.lights[3].x > cfg.lights[2].x and widgets[3].name.text == "Select character")
+    widgets[3].close.__script_OnClick(widgets[3].close)
+    check("ManaGo x removes bubble 3", #cfg.lights == 2 and visible() == shownBefore)
+    widgets[1].close.__script_OnClick(widgets[1].close)
+    check("ManaGo bubble 1 survives a click on a hidden x", #cfg.lights == 2)
+
+    -- Absent character: grey, stays visible.
+    cfg.lights[2].who = "Gone-Home"
+    cfg.auto = false
+    ns.RefreshManaGo()
+    check("ManaGo keeps a bubble of a character who is not in the group, grey", visible() == 2 and widgets[2].name.text == "Gone"
+        and widgets[2].bar.value == 0 and near(widgets[2].light.rgb[1], widgets[2].light.rgb[2] - 0.02))
+    cfg.lights[2].who = "Healer-OtherRealm"
+    cfg.auto = true
+
+    -- Lock: only the lock mark, no editing.
+    cfg.locked = true
+    ns.RefreshManaGo()
+    check("ManaGo locked hides plus, x, resize and arrows and shows the lock mark", widgets[2].close.shown == false
+        and widgets[2].plus.shown == false and widgets[2].grip.shown == false and widgets[2].dockBar.shown == false
+        and widgets[2].lockIcon.shown == true)
+    widgets[2].dockBar.__script_OnClick(widgets[2].dockBar)
+    check("ManaGo locked ignores arrow clicks", cfg.lights[2].bar == "left")
+    cfg.locked = false
+
+    -- Combat: nothing changes.
+    local undoCombat = mockGlobal("InCombatLockdown", function() return true end)
+    widgets[2].dockBar.__script_OnClick(widgets[2].dockBar)
+    check("ManaGo ignores controls in combat", cfg.lights[2].bar == "left")
+    undoCombat()
+
+    -- Low-mana warning: flash 3x + sound when a readable value ENTERS red; protected values only drive the pulse alpha.
+    do
+        local sounds, plays = {}, {}
+        local undoSound = mockGlobal("PlaySound", function(id) sounds[#sounds + 1] = id end)
+        for i, widget in ipairs(widgets) do
+            plays[i] = 0
+            widget.flashGroup.Play = function() plays[i] = plays[i] + 1 end
+        end
+        local function step(newPower, secretUnit, advance)
+            clock = clock + (advance or 10)
+            power, protectedUnit = newPower, secretUnit
+            ns.RefreshManaGo()
+        end
+        check("ManaGo flash and pulse overlays exist on every bubble", widgets[1].flashGroup ~= nil and widgets[1].pulseGroup ~= nil
+            and widgets[1].pulse ~= nil)
+        check("ManaGo sound list: None first, every other entry has a numeric SOUNDKIT id", ns.MANAGO_SOUNDS[1].key == "none"
+            and ns.MANAGO_SOUNDS[1].id == nil and #ns.MANAGO_SOUNDS >= 4 and ns.MANAGO_SOUNDS[2].id == 8959)
+        for i = 2, #ns.MANAGO_SOUNDS do
+            check("ManaGo sound " .. ns.MANAGO_SOUNDS[i].key .. " has a numeric id", type(ns.MANAGO_SOUNDS[i].id) == "number")
+        end
+
+        -- readable: green -> red flashes and plays once, red -> red does not repeat, leaving and re-entering red does
+        cfg.warnSound = "raid"
+        step(0.8)
+        check("ManaGo green does not flash or sound", plays[1] == 0 and plays[2] == 0 and #sounds == 0)
+        step(0.2)
+        check("ManaGo readable green -> red flashes each red bubble once", plays[1] == 1 and plays[2] == 1)
+        check("ManaGo readable green -> red plays the sound once, even for several bubbles", #sounds == 1 and sounds[1] == 8959)
+        step(0.1)
+        step(0.0)
+        check("ManaGo red -> red does not flash or sound again", plays[1] == 1 and plays[2] == 1 and #sounds == 1)
+        step(0.8)
+        step(0.2)
+        check("ManaGo leaving red and entering it again flashes and sounds again", plays[1] == 2 and #sounds == 2)
+        step(0.8, nil, 0.2)
+        step(0.2, nil, 0.2)
+        check("ManaGo the sound is debounced, the flash is not", plays[1] == 3 and #sounds == 2)
+
+        -- protected: no comparison, no flash, no sound; the alpha curve (step) drives the pulse
+        step(0.8)
+        local flashes, played = plays[2], #sounds
+        step(0.1, "party1")
+        check("ManaGo protected red: that bubble neither flashes nor sounds (the one sound is the readable bubble entering red)", plays[2] == flashes and #sounds == played + 1 and plays[1] == 4)
+        check("ManaGo protected red: the pulse alpha comes from the curve (1)", widgets[2].pulse:GetAlpha() == 1)
+        step(0.8, "party1")
+        check("ManaGo protected green: the pulse alpha comes from the curve (0), still silent",
+            widgets[2].pulse:GetAlpha() == 0 and plays[2] == flashes)
+        step(0.1, "party1")
+        step(0.1, "party1")
+        check("ManaGo protected value never flashes, however often it updates", plays[2] == flashes)
+        check("ManaGo readable bubble keeps its pulse off", widgets[1].pulse:GetAlpha() == 0)
+        local step1 = ns.BuildManaGoAlphaCurve()
+        check("ManaGo alpha curve is a Step curve: 1 below 33 %, 0 from 33 %", step1 and step1.GetKind() == Enum.LuaCurveType.Step
+            and step1:Evaluate(0) == 1 and step1:Evaluate(0.32) == 1 and step1:Evaluate(0.33) == 0 and step1:Evaluate(1) == 0)
+
+        -- combat end: still red and readable -> flash + sound again; not red or protected -> nothing
+        step(0.1)
+        local p1, s1 = plays[1], #sounds
+        step(0.1)
+        check("ManaGo a plain refresh while red stays quiet", plays[1] == p1 and #sounds == s1)
+        clock = clock + 10
+        ns.ManaGoCombatEnded()
+        check("ManaGo combat end while still red flashes again and plays the sound", plays[1] == p1 + 1 and #sounds == s1 + 1)
+        step(0.1)
+        check("ManaGo the flag from combat end does not stick", plays[1] == p1 + 1)
+        step(0.8)
+        local p2, s2 = plays[1], #sounds
+        clock = clock + 10
+        ns.ManaGoCombatEnded()
+        check("ManaGo combat end while not red stays quiet", plays[1] == p2 and #sounds == s2)
+        step(0.1, "party1")
+        local p3, s3 = plays[2], #sounds
+        clock = clock + 10
+        ns.ManaGoCombatEnded()
+        check("ManaGo combat end with a protected value does not flash that bubble", plays[2] == p3)
+
+        -- sound None stays silent (the flash still shows)
+        cfg.warnSound = "none"
+        step(0.8)
+        local p4 = plays[1]
+        local silent = #sounds
+        step(0.1)
+        clock = clock + 10
+        ns.ManaGoCombatEnded()
+        check("ManaGo sound None stays silent on entry and at combat end", #sounds == silent and plays[1] == p4 + 2)
+        check("ManaGo PlayManaGoSound ignores None and unknown keys", ns.PlayManaGoSound("none") == false
+            and ns.PlayManaGoSound("nope") == false and #sounds == silent)
+        check("ManaGo PlayManaGoSound plays a chosen entry", ns.PlayManaGoSound("alarm") and sounds[#sounds] == 12889)
+        check("ManaGo normalization keeps a valid sound and falls back to None", ns.NormalizeManaGo({ warnSound = "ping" }).warnSound == "ping"
+            and ns.NormalizeManaGo({ warnSound = "boom" }).warnSound == "none" and ns.NormalizeManaGo(nil).warnSound == "none")
+
+        step(0.75)
+        cfg.warnSound = "none"
+        undoSound()
+    end
+
+    -- Capsules have fixed anchors (never move with the bar/name docking) and a counter-scaled container;
+    -- right-click unlocks from the lock icon and the name.
+    local keys, sideNames, saved = { "plus", "close", "grip", "dockBar", "dockName", "lockIcon" }, { "top", "right", "bottom", "left" }, cfg.lights[1]
+    local oldBar, oldName, oldScale = saved.bar, saved.name, saved.scale
+    local function anchors()
+        local out = {}
+        for _, key in ipairs(keys) do
+            local at = widgets[1][key].at
+            out[#out + 1] = string.format("%s:%s,%s,%.3f,%.3f", key, at[1], at[3], at[4], at[5])
+        end
+        return table.concat(out, ";")
+    end
+    saved.scale = 1
+    local fixedOK, reference = true, nil
+    for _, barSide in ipairs(sideNames) do
+        for _, nameSide in ipairs(sideNames) do
+            saved.bar, saved.name = barSide, nameSide
+            ns.RefreshManaGo()
+            reference = reference or anchors()
+            fixedOK = fixedOK and anchors() == reference and widgets[1].zone.scale == 1
+        end
+    end
+    check("ManaGo capsule anchors are identical for all 16 bar/name side combinations", fixedOK and reference ~= nil)
+    local scaleOK = true
+    for _, s in ipairs({ 0.5, 1, 1.35, 2 }) do
+        saved.scale = s
+        ns.RefreshManaGo()
+        scaleOK = scaleOK and near(widgets[1].zone.scale, 1 / s)
+    end
+    check("ManaGo controls container scale is 1 / bubble scale", scaleOK)
+    local lay = ns.ManaGoControlLayout(1)
+    local s1 = lay.slots
+    check("ManaGo capsule layout: left + / bar / name, right x / resize, lock where + is, all outside the bubble and covered by the zone",
+        s1.plus[1] < -24 and s1.dockBar[1] < -24 and s1.dockName[1] < -24 and s1.close[1] > 24 and s1.grip[1] > 24
+        and s1.lockIcon[1] == s1.plus[1] and s1.lockIcon[2] == s1.plus[2] and s1.plus[2] > 0 and s1.dockBar[2] < 0
+        and s1.dockName[2] < s1.dockBar[2] and s1.close[2] > 0 and s1.grip[2] < 0
+        and lay.w / 2 >= s1.close[1] + 18 and lay.h / 2 >= -s1.dockName[2] + 9 and lay.h >= 48)
+    check("ManaGo capsule columns clear a vertical bar at every scale",
+        ns.ManaGoControlLayout(2).slots.close[1] - 18 >= 24 * 2 + (9 + ns.BADGE_GAP) * 2
+        and ns.ManaGoControlLayout(0.5).slots.close[1] - 18 >= 24 * 0.5 + (9 + ns.BADGE_GAP) * 0.5)
+    saved.bar, saved.name, saved.scale = oldBar, oldName, oldScale
+    cfg.locked = true
+    ns.RefreshManaGo()
+    widgets[2].lockIcon.__script_OnClick(widgets[2].lockIcon, "RightButton")
+    check("ManaGo right-click on the lock icon unlocks", cfg.locked == false)
+    cfg.locked = true
+    widgets[2].lockIcon.__script_OnClick(widgets[2].lockIcon, "LeftButton")
+    check("ManaGo left-click on the lock icon unlocks too", cfg.locked == false)
+    widgets[1].nameButton.__script_OnClick(widgets[1].nameButton, "RightButton")
+    check("ManaGo right-click on the name locks (the bubble's own right-click)", cfg.locked == true)
+    widgets[2].__script_OnMouseUp(widgets[2], "RightButton")
+    check("ManaGo right-click on the bubble unlocks", cfg.locked == false)
+    local undoLockCombat = mockGlobal("InCombatLockdown", function() return true end)
+    widgets[2].__script_OnMouseUp(widgets[2], "RightButton")
+    widgets[2].lockIcon.__script_OnClick(widgets[2].lockIcon, "RightButton")
+    undoLockCombat()
+    check("ManaGo the lock does not toggle in combat", cfg.locked == false)
+    ns.RefreshManaGo()
+
+    -- Name menu: MenuUtil when present, stepping through free members without it.
+    local menu
+    _G.MenuUtil = { CreateContextMenu = function(owner, generator)
+        menu = { items = {}, owner = owner }
+        generator(owner, { CreateButton = function(_, label, fn) menu.items[#menu.items + 1] = { label, fn } end })
+    end }
+    ns.RefreshManaGo()
+    widgets[1].nameButton.__script_OnClick(widgets[1].nameButton)
+    check("ManaGo name menu lists the free group members in class color", menu and #menu.items == 2
+        and menu.items[1][1]:find("|cff", 1, true) == 1)
+    menu.items[2][2]()
+    check("ManaGo name menu assigns the chosen member by Name-Realm", cfg.lights[1].who == "Mage-Home")
+    _G.MenuUtil = nil
+    widgets[1].nameButton.__script_OnClick(widgets[1].nameButton)
+    check("ManaGo falls back to stepping through members without MenuUtil", cfg.lights[1].who == "Self-Home")
+
+    -- Drag hidden mid-way: OnDragStop never comes, so the flag must reset.
+    local drag = widgets[1]
+    local stops2 = 0
+    drag.StopMovingOrSizing = function() stops2 = stops2 + 1 end
+    check("ManaGo widget resets a drag when it gets hidden", drag.__script_OnHide ~= nil)
+    drag.__script_OnDragStart(drag)
+    local shownDuringDrag = visible()
+    cfg.enabled = false
+    ns.RefreshManaGo()
+    check("ManaGo refresh waits while a drag is running", visible() == shownDuringDrag)
+    drag.__script_OnHide(drag)
+    ns.RefreshManaGo()
+    check("ManaGo drag flag is released by OnHide", stops2 == 1 and visible() == 0)
+    drag.StopMovingOrSizing = nil
 
     cfg.enabled = true
     ns.RefreshManaGo()
-    check("ManaGo solo auto stays hidden", visible() == 0)
-    cfg.manual.player = true
-    power = 0
-    ns.RefreshManaGo()
-    check("ManaGo can show player when solo", visible() == 1)
-    check("ManaGo lamp stays red at zero mana", widgets[1].bar.value == 0 and widgets[1].light.rgb[1] == cfg.colors[1][1]
-        and widgets[1].light.rgb[2] == cfg.colors[1][2])
-    cfg.manual.player = nil
-
-    party = true
-    units.party1 = { "Healer-1", "Healer 1", "HEALER" }
-    units.party2 = { "Mage-1", "Mage 1", "DAMAGER" }
-    ns.RefreshManaGo()
-    check("ManaGo party auto selects the assigned healer", visible() == 1 and widgets[2].shown)
-
-    raid = true
-    for i = 1, 4 do units["raid" .. i] = { "Healer-" .. i, "Healer " .. i, "HEALER" } end
-    units.raid5 = units.player
-    units.focus = units.raid1
-    cfg.manual.focus = true
-    power, protectedUnit = 0.75, "raid1"
-    ns.RefreshManaGo()
-    check("ManaGo shows four raid healers and deduplicates focus", visible() == 4)
-    check("ManaGo forwards protected power to the native bar", widgets[2].bar.value == SECRET
-        and widgets[2].light.rgb[2] == cfg.colors[2][2])
-    cfg.manual.focus = nil
-    local hiddenGUID = units.raid1[1]
-    cfg.hidden[hiddenGUID] = true
-    units.raid1, units.raid4 = units.raid4, units.raid1
-    ns.RefreshManaGo()
-    check("ManaGo hides by identity after roster tokens move", visible() == 3)
-    cfg.hidden[hiddenGUID] = nil
-    units.raid2[3] = "DAMAGER"
-    cfg.manual[units.raid2[1]] = true
-    ns.RefreshManaGo()
-    check("ManaGo combines auto healers with a manual raid member", visible() == 4)
-    cfg.widgets[hiddenGUID] = { detached = true, x = 25, y = -40, dock = "left" }
-    cfg = ns.NormalizeManaGo(cfg)
-    ns.RefreshManaGo()
-    check("ManaGo restores a detached dock and position", widgets[2].point == "CENTER"
-        and cfg.widgets[hiddenGUID].detached and cfg.widgets[hiddenGUID].dock == "left"
-        and cfg.widgets[hiddenGUID].x == 25 and cfg.widgets[hiddenGUID].y == -40)
-
+    check("ManaGo toggle on shows the bubbles again", visible() >= 1)
     cfg.enabled = false
     ns.RefreshManaGo()
-    check("ManaGo toggle hides all active widgets", visible() == 0)
+    check("ManaGo toggle off hides all bubbles", visible() == 0)
     ns.CreateManaGoWidget = createWidget
 
-    local createFrame, byCaption = _G.CreateFrame, {}
-    local undoFrames = mockGlobal("CreateFrame", function(...)
-        local frame = createFrame(...)
+    -- Options: Enable, Auto, Lock, Reset, nothing else.
+    local createFrame, byCaption, boxes = _G.CreateFrame, {}, {}
+    local undoFrames = mockGlobal("CreateFrame", function(kind, ...)
+        local frame = createFrame(kind, ...)
+        frame.kind = kind
         frame.SetText = function(self, caption) byCaption[caption] = self end
+        frame.SetChecked = function(self, value) self.checked = value end
+        frame.GetChecked = function() return true end
+        if kind == "CheckButton" then boxes[#boxes + 1] = frame end
         return frame
     end)
-    ns.BuildManaGoOptions(Stub())
-    byCaption["Add threshold"].__script_OnClick(byCaption["Add threshold"])
-    check("ManaGo settings adds a threshold and range", #cfg.thresholds == 3 and #cfg.colors == 4)
-    byCaption["Reset ranges"].__script_OnClick(byCaption["Reset ranges"])
-    check("ManaGo settings resets the default ranges", #cfg.thresholds == 2 and cfg.thresholds[1] == 25 and cfg.thresholds[2] == 75)
+    cfg = TrisThreatDB.manaGo
+    cfg.lights[1].x = 55
+    local picks, played = {}, {}
+    local undoMenu = mockGlobal("UIDropDownMenu_AddButton", function(info) picks[#picks + 1] = info end)
+    local undoPlay = mockGlobal("PlaySound", function(id) played[#played + 1] = id end)
+    local refreshOptions = ns.BuildManaGoOptions(Stub())
+    undoMenu()
+    check("ManaGo options hold the three checkboxes and the reset button", #boxes == 3 and byCaption["Reset ManaGo"] ~= nil)
+    check("ManaGo options offer Always and In Combat, then None plus the sounds, then the five channels", #picks == 2 + #ns.MANAGO_SOUNDS + #ns.MANAGO_CHANNELS
+        and picks[1].text == "Always" and picks[2].text == "In Combat"
+        and picks[3].text == "None" and picks[2 + #ns.MANAGO_SOUNDS + 1].text == "Master" and #ns.MANAGO_CHANNELS == 5)
+    picks[2].func()
+    check("ManaGo options In Combat stores the visibility", cfg.visibility == "combat")
+    picks[1].func()
+    check("ManaGo options Always stores the visibility", cfg.visibility == "always")
+    table.remove(picks, 1); table.remove(picks, 1)
+    picks[3].func()
+    check("ManaGo options choosing a sound stores it and plays it once", cfg.warnSound == ns.MANAGO_SOUNDS[3].key
+        and #played == 1 and played[1] == ns.MANAGO_SOUNDS[3].id)
+    picks[1].func()
+    check("ManaGo options choosing None stores it and stays silent", cfg.warnSound == "none" and #played == 1)
+    undoPlay()
+    boxes[3].__script_OnClick(boxes[3])
+    check("ManaGo options Lock toggles the lock", cfg.locked == true)
+    boxes[1].__script_OnClick(boxes[1])
+    check("ManaGo options Enable toggles the feature", cfg.enabled == true)
+    byCaption["Reset ManaGo"].__script_OnClick(byCaption["Reset ManaGo"])
+    check("ManaGo options Reset restores the single start bubble", #cfg.lights == 1 and cfg.lights[1].x == 0 and cfg.lights[1].who == "Self-Home")
+    refreshOptions()
     undoFrames()
+    cfg.enabled, cfg.locked = false, false
+    ns.RefreshManaGo()
 
     TrisThreatDB.manaGo = ns.NormalizeManaGo(nil)
     for _, undo in ipairs(restore) do undo() end
@@ -369,16 +712,20 @@ do
     TrisThreatDB.glowReach = 40
     ns.PlaceBroadGlow(glow, parts)
 
-    -- Width widens or narrows both ends, Position lifts the glow; narrowing stops short of the bar's middle.
-    for _, case in ipairs({ { 20, 0 }, { -50, 0 }, { 0, 14 }, { 0, -10 }, { -90, 30 } }) do
-        TrisThreatDB.glowWidth, TrisThreatDB.glowOffset = case[1], case[2]
-        ns.PlaceBroadGlow(glow, parts)
-        local g = rectOf(glow)
-        q("width " .. case[1] .. " offset " .. case[2],
-            g.l == inner.l - 40 - case[1] and g.r == inner.r + 40 + case[1]
-            and g.t == inner.t - 40 - case[2] and g.b == inner.t - case[2])
-    end
-    TrisThreatDB.glowWidth, TrisThreatDB.glowOffset = 0, 0
+    -- The retired width/offset sliders are ignored: a stale saved value must not narrow or lower the glow.
+    TrisThreatDB.glowWidth, TrisThreatDB.glowOffset = -28, -4
+    ns.PlaceBroadGlow(glow, parts)
+    checkRing("stale glowWidth/glowOffset", 40, inner)
+    TrisThreatDB.glowWidth, TrisThreatDB.glowOffset = nil, nil
+
+    -- Blizzard centers the name over bar + level badge (badge right of the bar): the glow spans the same width, so
+    -- its left and right extents are symmetric around the name's center.
+    local badge = { IsShown = function() return true end, GetWidth = function() return 28 end,
+        GetHeight = function() return 23 end, GetPoint = function() return "TOPLEFT", bar, "TOPRIGHT", 5, 3 end }
+    ns.PlaceBroadGlow(glow, { uf = uf, bar = bar, level = badge })
+    local g = rectOf(glow)
+    local nameL, nameR = BAR.l, BAR.r + 5 + 28
+    q("glow is centered on the name span", g.l - nameL == nameR - g.r and g.l == nameL - 42 and g.r == nameR + 42)
     ns.PlaceBroadGlow(glow, parts)
 
     -- The anchors follow the bar; a resized bar needs no relayout of the regions.
@@ -446,8 +793,103 @@ do
     check("strip number has a shadow", shadow ~= nil and shadow[1] ~= 0)
 end
 
+-- Capture the dropdown menus (each choice's text and click handler) and the displayed texts.
+local menuInfos, shownTexts = {}, {}
+_G.UIDropDownMenu_AddButton = function(info) menuInfos[#menuInfos + 1] = info end
+_G.UIDropDownMenu_SetText = function(_, text) shownTexts[#shownTexts + 1] = text end
+returns.SetShown = function(self, shown) rawset(self, "__shown", shown) end
+TrisThreatDB.openSection = "role" -- saved by an older version
 ns.ToggleOptions()
 check("options window builds and opens", calls.Show ~= nil)
+check("old saved section 'role' opens Threat Bar", TrisThreatDB.openSection == "threatBar")
+
+do
+    local function choose(text)
+        for _, info in ipairs(menuInfos) do
+            if info.text == text then mark = #shownTexts; info.func(); return true end
+        end
+        error("no menu entry " .. text)
+    end
+    -- Did a dropdown display `text` since the last choose()? (A refresh runs every control, so "last" is not enough.)
+    local mark = 0
+    local function shown(text)
+        for i = mark + 1, #shownTexts do if shownTexts[i] == text then return true end end
+        return false
+    end
+
+    -- Show: one dropdown over showSolo / showInGroup.
+    local db = TrisThreatDB
+    choose("Solo only")
+    check("Show > Solo only: solo on, group off", db.showSolo == true and db.showInGroup == false and ns.ShowChoice(db) == "solo")
+    check("Show shows Solo only", shown("Solo only"))
+    choose("Group only")
+    check("Show > Group only: solo off, group on", db.showSolo == false and db.showInGroup == true and ns.ShowChoice(db) == "group")
+    choose("Always")
+    check("Show > Always: both on", db.showSolo == true and db.showInGroup == true and ns.ShowChoice(db) == "always")
+    check("ShouldShow follows the Show choice", ns.ShouldShow(db, "elite", false, false) and ns.ShouldShow(db, "elite", false, true))
+    choose("Group only")
+    check("ShouldShow: Group only hides solo", not ns.ShouldShow(db, "elite", false, false) and ns.ShouldShow(db, "elite", false, true))
+    choose("Solo only")
+    check("ShouldShow: Solo only hides in group", ns.ShouldShow(db, "elite", false, false) and not ns.ShouldShow(db, "elite", false, true))
+    for _, case in ipairs({ { true, true, "always" }, { true, false, "solo" }, { false, true, "group" }, { false, false, "never" } }) do
+        db.showSolo, db.showInGroup = case[1], case[2]
+        check("Show reads solo=" .. tostring(case[1]) .. " group=" .. tostring(case[2]) .. " as " .. case[3], ns.ShowChoice(db) == case[3])
+        local from = #shownTexts
+        ns.RefreshOptions()
+        local want = case[3] == "never" and "Never" or case[3] == "always" and "Always" or case[3] == "solo" and "Solo only" or "Group only"
+        local seen = false
+        for i = from + 1, #shownTexts do if shownTexts[i] == want then seen = true end end
+        check("Show displays " .. want .. " after a refresh", seen)
+    end
+    local offered = false
+    for _, info in ipairs(menuInfos) do if info.text == "Never" then offered = true end end
+    check("Never is not offered in the menu", not offered)
+    choose("Always")
+
+    -- Color: one dropdown over colorText / colorBackground.
+    for _, case in ipairs({ { "Number", true, false }, { "Background", false, true }, { "Both", true, true }, { "Off", false, false } }) do
+        choose(case[1])
+        check("Color > " .. case[1], db.colorText == case[2] and db.colorBackground == case[3]
+            and ns.ColorChoice(db) == case[1]:lower())
+        check("Color shows " .. case[1], shown(case[1]))
+    end
+    for _, case in ipairs({ { true, false, "number" }, { false, true, "background" }, { true, true, "both" }, { false, false, "off" } }) do
+        db.colorText, db.colorBackground = case[1], case[2]
+        check("Color reads text=" .. tostring(case[1]) .. " background=" .. tostring(case[2]) .. " as " .. case[3], ns.ColorChoice(db) == case[3])
+    end
+    choose("Number")
+
+    -- openSection migration.
+    for _, old in ipairs({ "look", "role", "glow", "general" }) do
+        check("openSection " .. old .. " becomes threatBar", ns.MigrateOpenSection(old) == "threatBar")
+    end
+    check("openSection keeps the other values", ns.MigrateOpenSection("manaGo") == "manaGo"
+        and ns.MigrateOpenSection("threatList") == "threatList" and ns.MigrateOpenSection("threatBar") == "threatBar"
+        and ns.MigrateOpenSection(false) == false and ns.MigrateOpenSection(nil) == nil)
+
+    -- Off-tank preview checkbox: tanks only.
+    local off = ns.offTankCheck
+    db.role = "damage"
+    ns.RefreshOptions()
+    check("Off-tank checkbox is hidden for a damage dealer", rawget(off, "__shown") == false)
+    db.role = "tank"
+    ns.RefreshOptions()
+    check("Off-tank checkbox shows for a tank", rawget(off, "__shown") == true)
+    db.role = "auto"
+    ns.RefreshOptions()
+
+    -- /tt log toggles the diagnostic log.
+    local said = {}
+    _G.print = function(text) said[#said + 1] = text end
+    db.debugLog = false
+    SlashCmdList["TRISTHREAT"]("log")
+    check("/tt log turns the log on and says so", db.debugLog == true and said[#said]:find("log on", 1, true) ~= nil, said[#said])
+    SlashCmdList["TRISTHREAT"](" LOG ")
+    check("/tt log turns it off again and says so", db.debugLog == false and said[#said]:find("log off", 1, true) ~= nil, said[#said])
+    _G.print = function() end
+end
+_G.UIDropDownMenu_AddButton = function() end
+_G.UIDropDownMenu_SetText = function() end
 
 local AdjustBefore = calls.AdjustPointsOffset or 0
 for _, mode in ipairs({ "badge", "segment", "strip", "floating" }) do
@@ -834,6 +1276,59 @@ do
     check("fallback dot stays visible with strip text off", TrisThreatDB.stripText == false
         and rendered.nameplate1.markerShown == true and rendered.nameplate1.text == "protected%")
 
+    -- 1B.4: the dot belongs to the strip look only (old code showed it in every look).
+    TrisThreatDB.mode = "badge"
+    scan()
+    check("fallback dot is hidden outside the strip look", rendered.nameplate1.fallback == true
+        and not rendered.nameplate1.markerShown)
+    TrisThreatDB.mode = "strip"
+
+    -- 1B.2: alone + secret lead: full green, no dot (old code set fallback for a secret lead).
+    _G.IsInGroup = function() return false end
+    scan()
+    check("alone with a secret lead shows full green without the dot", rendered.nameplate1.low == 0
+        and rendered.nameplate1.high == 1 and rendered.nameplate1.color == ns.COLORS.good
+        and not rendered.nameplate1.fallback and not rendered.nameplate1.markerShown)
+    _G.IsInGroup = function() return true end
+
+    -- 1B.3 / E1: readable lead <= 0 while someone else is on the list: like alone (old code: fallback dot, absolute fill).
+    for _, zero in ipairs({ 0, -5 }) do
+        leads.nameplate1, leads.nameplate2 = zero, 100
+        scan()
+        check("readable lead " .. zero .. " while grouped is full green, no dot", rendered.nameplate1.low == 0
+            and rendered.nameplate1.high == 1 and rendered.nameplate1.color == ns.COLORS.good
+            and not rendered.nameplate1.fallback and not rendered.nameplate1.markerShown
+            and rendered.nameplate2.value == 100)
+    end
+
+    -- 1B.5: a huge lead cannot be normalized (old code: maximum = inf, rows became 0 / nan).
+    leads.nameplate1, leads.nameplate2 = math.huge, 100
+    scan()
+    check("a huge lead falls back and does not squash the cohort", rendered.nameplate1.fallback == true
+        and rendered.nameplate1.low == 100 and rendered.nameplate2.value == 100)
+
+    -- 1B.1: a hidden plate stays displayable (like absolute) but leaves the cohort (old code: not displayed at all).
+    leads.nameplate1, leads.nameplate2 = 120, 600
+    plate2.IsShown = function() return false end
+    scan()
+    check("hidden plate is still painted but not part of the relative cohort", rendered.nameplate2 ~= nil
+        and rendered.nameplate2.low == 100 and rendered.nameplate2.high == 200 and rendered.nameplate1.value == 100)
+    plate2.IsShown = nil
+
+    -- 1B.6: marker color is yellow (old code: orange 1, 0.65, 0).
+    do
+        local realCreate = returns.CreateTexture
+        returns.CreateTexture = function()
+            local t = Stub()
+            t.SetColorTexture = function(self, r, g, b) rawset(self, "__rgb", { r, g, b }) end
+            return t
+        end
+        local el = ns.CreateElement()
+        returns.CreateTexture = realCreate
+        local rgb = rawget(el.relativeMarker, "__rgb")
+        check("relative marker is yellow", rgb and rgb[1] == 1 and rgb[2] == 0.85 and rgb[3] == 0)
+    end
+
     status.nameplate1, status.nameplate2 = 2, 3
     owns.nameplate1, owns.nameplate2 = false, true
     leads.nameplate1, leads.nameplate2 = 160, 100
@@ -859,4 +1354,100 @@ do
     _G.IsInGroup, _G.IsInRaid, _G.GetNumSubgroupMembers = real.isInGroup, real.isInRaid, real.groupCount
     _G.UnitExists, _G.UnitIsUnit, _G.UnitGroupRolesAssigned = real.exists, real.isUnit, real.groupRole
     ns.RefreshAll()
+end
+
+-- 1B.7: the "Bars" dropdown is only active for tanks (old code: always full alpha, never disabled).
+do
+    local oldRole = TrisThreatDB.role
+    TrisThreatDB.role = "damage"
+    ns.RefreshOptions()
+    check("Bars dropdown is dimmed and disabled for a non-tank", ns.barsDropdown:GetAlpha() < 1
+        and rawget(ns.barsDropdown, "__ddEnabled") == false)
+    TrisThreatDB.role = "tank"
+    ns.RefreshOptions()
+    check("Bars dropdown is active for a tank", ns.barsDropdown:GetAlpha() == 1
+        and rawget(ns.barsDropdown, "__ddEnabled") == true)
+    TrisThreatDB.role = oldRole
+    ns.RefreshOptions()
+end
+
+-- Broker text (Titan Panel): role, bar scaling only for tanks, "Off" when disabled.
+do
+    local db = TrisThreatDB
+    local old = { role = db.role, scale = db.threatScale, enabled = db.enabled }
+    db.enabled, db.role, db.threatScale = true, "tank", "relative"
+    check("Broker text tank + relative", ns.BrokerText() == "Tank* \194\183 Relative", ns.BrokerText())
+    db.threatScale = "absolute"
+    check("Broker text tank + absolute", ns.BrokerText() == "Tank* \194\183 Absolute", ns.BrokerText())
+    db.role, db.threatScale = "damage", "relative"
+    check("Broker text damage has no scaling", ns.BrokerText() == "Damage*", ns.BrokerText())
+    db.role = "healer"
+    check("Broker text healer", ns.BrokerText() == "Healer*", ns.BrokerText())
+    db.role = "auto"
+    check("Broker text auto role has no hand mark", not ns.BrokerText():find("*", 1, true), ns.BrokerText())
+    db.enabled = false
+    check("Broker text disabled is Off", ns.BrokerText() == "Off")
+    db.role, db.threatScale, db.enabled = old.role, old.scale, old.enabled
+    ns.UpdateModeDisplay() -- no launcher yet (no LibStub): must not error
+end
+
+-- ManaGo sound: channel goes to PlaySound, the volume CVar is scaled and always restored.
+do
+    local cfg = TrisThreatDB.manaGo
+    local cvars = { Sound_MasterVolume = "0.8", Sound_SFXVolume = "0.5", Sound_MusicVolume = "0.4" }
+    local sets, plays, timers, failPlay = {}, {}, {}, false
+    local oldGet, oldSet, oldPlay, oldAfter = _G.GetCVar, _G.SetCVar, _G.PlaySound, _G.C_Timer.After
+    _G.GetCVar = function(name) return cvars[name] end
+    _G.SetCVar = function(name, value) cvars[name] = tostring(value); sets[#sets + 1] = name end
+    _G.PlaySound = function(id, channel)
+        plays[#plays + 1] = { id, channel, cvars.Sound_SFXVolume }
+        if failPlay then error("boom") end
+    end
+    _G.C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
+
+    cfg.warnChannel, cfg.warnVolume = "Music", 100
+    check("ManaGo PlaySound receives the chosen channel", ns.PlayManaGoSound("alarm") and plays[1][1] == 12889 and plays[1][2] == "Music")
+    check("ManaGo volume 100 leaves every CVar alone", #sets == 0 and #timers == 0)
+
+    cfg.warnChannel, cfg.warnVolume = "SFX", 40
+    ns.PlayManaGoSound("alarm")
+    check("ManaGo volume scales the channel CVar during playback", plays[2][2] == "SFX" and math.abs(tonumber(plays[2][3]) - 0.2) < 1e-9
+        and TrisThreatDB.manaGoSaved.Sound_SFXVolume == "0.5")
+    check("ManaGo volume CVar is restored by the timer", #timers == 1)
+    timers[1]()
+    check("ManaGo volume CVar is back to the user's value and the save is cleared", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+
+    -- overlapping plays keep the original, a stale timer does not restore early
+    timers = {}
+    ns.PlayManaGoSound("alarm"); ns.PlayManaGoSound("alarm")
+    check("ManaGo second overlapping play keeps the first original", TrisThreatDB.manaGoSaved.Sound_SFXVolume == "0.5")
+    timers[1]()
+    check("ManaGo a stale timer does not restore early", cvars.Sound_SFXVolume ~= "0.5")
+    timers[2]()
+    check("ManaGo the last timer restores", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+
+    -- PlaySound errors: restored at once
+    failPlay = true
+    check("ManaGo failing PlaySound returns false", ns.PlayManaGoSound("alarm") == false)
+    check("ManaGo failing PlaySound still restores the CVar", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+    failPlay = false
+
+    -- reload/logout while lowered
+    timers = {}
+    ns.PlayManaGoSound("alarm")
+    ns.RestoreManaGoVolume()
+    check("ManaGo logout/reload restore puts the volume back", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+    -- crash: saved originals are still in the DB at the next login
+    cvars.Sound_SFXVolume = "0.2"
+    TrisThreatDB.manaGoSaved = { Sound_SFXVolume = "0.5" }
+    ns.RestoreManaGoVolume()
+    check("ManaGo next login restores originals left by a crash", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+
+    local n = ns.NormalizeManaGo({ warnChannel = "Bogus", warnVolume = 250 })
+    check("ManaGo normalization clamps channel and volume", n.warnChannel == "Master" and n.warnVolume == 100
+        and ns.NormalizeManaGo({ warnVolume = -5 }).warnVolume == 0 and ns.NormalizeManaGo(nil).warnVolume == 100
+        and ns.NormalizeManaGo({ warnChannel = "Dialog" }).warnChannel == "Dialog")
+
+    _G.GetCVar, _G.SetCVar, _G.PlaySound, _G.C_Timer.After = oldGet, oldSet, oldPlay, oldAfter
+    cfg.warnChannel, cfg.warnVolume = "Master", 100
 end

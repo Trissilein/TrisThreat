@@ -3,7 +3,7 @@
 ## Title: TrisThreat
 ## Notes: Shows how much threat you hold on every enemy nameplate, as a badge, bar segment or strip.
 ## Author: Ingo
-## Version: 0.3.0
+## Version: 0.4.0
 ## IconTexture: Interface\AddOns\TrisThreat\Assets\TrisThreatIcon.tga
 ## X-Wago-ID: jK8Wpe6y
 ## X-Curse-Project-ID: 1798760
@@ -26,3 +26,4 @@ ManaGo.lua
 ManaGoOptions.lua
 Options.lua
 Launcher.lua
+ThreatList.lua

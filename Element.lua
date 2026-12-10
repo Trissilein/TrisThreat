@@ -20,6 +20,7 @@ local function hasAtlas(name)
     end
     return atlasCache[name]
 end
+ns.HasAtlas = hasAtlas
 
 -- Atlas when the client has it, otherwise a tinted file.
 function ns.SetArt(texture, atlas, fallback, r, g, b, a)
@@ -55,7 +56,7 @@ function ns.CreateElement()
     el.divider:SetColorTexture(0, 0, 0, 1)
     el.selected = el.top:CreateTexture(nil, "OVERLAY")
     el.relativeMarker = el.top:CreateTexture(nil, "OVERLAY")
-    el.relativeMarker:SetColorTexture(1, 0.65, 0, 1)
+    el.relativeMarker:SetColorTexture(1, 0.85, 0, 1)
     el.relativeMarker:SetSize(4, 4)
     el.relativeMarker:SetPoint("TOPRIGHT", el, "TOPRIGHT", -1, -1)
     el.relativeMarker:Hide()
@@ -142,13 +143,15 @@ function ns.PlaceBroadGlow(g, parts, el)
         extraLeft, extraRight = 2, 6 -- strip background artwork extends beyond its frame
         if ns.EffectiveSide("strip", db.side) ~= "bottom" then extraTop = 5 + spec.h + 3 end
     end
-    -- Width narrows or widens both ends; it can never narrow past the bar's middle. Offset lifts or sinks the glow.
-    local spread = db.glowWidth or 0
-    local barWidth = parts.bar.GetWidth and parts.bar:GetWidth()
-    if type(barWidth) == "number" then spread = math.max(spread, 1 - math.floor(barWidth / 2)) end
-    local lift = GLOW_GAP + extraTop + (db.glowOffset or 0)
-    g:SetPoint("TOPLEFT", parts.bar, "TOPLEFT", -reach - GLOW_GAP - extraLeft - spread, reach + lift)
-    g:SetPoint("BOTTOMRIGHT", parts.bar, "TOPRIGHT", reach + GLOW_GAP + extraRight + spread, lift)
+    -- The name is centered over the bar plus the level badge beside it (Blizzard anchors it bar-left .. badge-right),
+    -- so the glow's right end spans the badge too; otherwise it sits ~half a badge left of the name.
+    if parts.level then
+        local m = ns.Measure(parts)
+        if m.levelShown and m.levelRight then extraRight = extraRight + m.levelW + m.levelGap end
+    end
+    local lift = GLOW_GAP + extraTop
+    g:SetPoint("TOPLEFT", parts.bar, "TOPLEFT", -reach - GLOW_GAP - extraLeft, reach + lift)
+    g:SetPoint("BOTTOMRIGHT", parts.bar, "TOPRIGHT", reach + GLOW_GAP + extraRight, lift)
     local style = reach .. ":" .. (db.glowStrength or 90) .. ":" .. (db.glowFeather or 100)
         .. ":" .. table.concat(g.color, ":")
     if g.style ~= style then g.style = style; colorGlow(g); layoutGlow(g, reach) end -- settings changed
@@ -326,7 +329,7 @@ function ns.PaintElement(el, color, text, value, selected, low, high, relativeFa
         el.text:SetTextColor(1, 1, 1, 1)
     end
     el.selected:SetShown(selected == true and (el.look == "badge") and el.selected:GetAtlas() ~= nil)
-    el.relativeMarker:SetShown(relativeFallback == true)
+    el.relativeMarker:SetShown(relativeFallback == true and el.look == "strip") -- the dot belongs to the relative strip only
     el:Show()
 end
 
