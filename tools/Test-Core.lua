@@ -5,6 +5,9 @@ end
 
 -- Normalize: defaults, repair, clamp, idempotent
 local db = ns.NormalizeDB(nil)
+check("threat scale defaults to absolute and preserves relative", db.threatScale == "absolute"
+    and ns.NormalizeDB({ threatScale = "relative" }).threatScale == "relative"
+    and ns.NormalizeDB({ threatScale = "invalid" }).threatScale == "absolute")
 check("empty db gets defaults", db.enabled and db.role == "auto" and db.offsetX == 0
     and db.scale == 1 and db.minimap.hide == false and db.colorBar == false)
 local bad = ns.NormalizeDB({ role = "x", offsetX = 500, offsetY = -500, scale = 9, hideTrivial = false,

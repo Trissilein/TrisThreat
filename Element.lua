@@ -54,6 +54,11 @@ function ns.CreateElement()
     el.divider = el.top:CreateTexture(nil, "ARTWORK")
     el.divider:SetColorTexture(0, 0, 0, 1)
     el.selected = el.top:CreateTexture(nil, "OVERLAY")
+    el.relativeMarker = el.top:CreateTexture(nil, "OVERLAY")
+    el.relativeMarker:SetColorTexture(1, 0.65, 0, 1)
+    el.relativeMarker:SetSize(4, 4)
+    el.relativeMarker:SetPoint("TOPRIGHT", el, "TOPRIGHT", -1, -1)
+    el.relativeMarker:Hide()
     el.text = el.top:CreateFontString(nil, "OVERLAY")
     el.text:SetTextColor(1, 1, 1, 1)
 
@@ -203,9 +208,11 @@ local function configure(el, look, side)
     el.fill:ClearAllPoints()
     el.divider:ClearAllPoints()
     el.selected:ClearAllPoints()
+    el.relativeMarker:ClearAllPoints()
     el.text:ClearAllPoints()
     el.divider:Hide()
     el.selected:Hide()
+    el.relativeMarker:SetPoint("TOPRIGHT", el, "TOPRIGHT", -1, -1)
 
     if look == "strip" then
         ns.SetArt(el.bg, ATLAS_BAR_BG, WHITE, 0, 0, 0, 0.8)
@@ -287,7 +294,7 @@ local function setBarColor(bar, color, alpha)
 end
 
 -- color = { r, g, b } (may hold secret numbers); value = threat percentage for the strip fill.
-function ns.PaintElement(el, color, text, value, selected, low, high)
+function ns.PaintElement(el, color, text, value, selected, low, high, relativeFallback)
     local db = TrisThreatDB
     color = color or ns.COLORS.unknown
     if el.look == "strip" then
@@ -319,6 +326,7 @@ function ns.PaintElement(el, color, text, value, selected, low, high)
         el.text:SetTextColor(1, 1, 1, 1)
     end
     el.selected:SetShown(selected == true and (el.look == "badge") and el.selected:GetAtlas() ~= nil)
+    el.relativeMarker:SetShown(relativeFallback == true)
     el:Show()
 end
 

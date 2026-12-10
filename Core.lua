@@ -19,6 +19,7 @@ ns.defaults = {
     colorText = true,    -- threat color on the number
     colorBackground = false, -- threat color on the badge/segment background (the strip fill is always colored)
     stripText = true,    -- strip mode shows the number at its right end
+    threatScale = "absolute",
     colorBar = false,    -- also tint the nameplate health bar
     glowReach = 40,      -- glow size outwards from the bar, in px (10..80)
     glowWidth = 0,       -- glow width: px added to (or, negative, taken from) each side of the bar (-90..40)
@@ -65,6 +66,7 @@ function ns.NormalizeDB(db)
     db.scale = clamp(db.scale, 0.5, 2, 1)
     db.mode = DISPLAY_MODES[db.mode] and db.mode or d.mode
     db.side = SIDES[db.side] and db.side or d.side
+    db.threatScale = db.threatScale == "relative" and "relative" or d.threatScale
     for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeGlow", "colorBar", "hideTrivial", "debugLog" }) do
         if db[key] == nil then db[key] = d[key] end
         db[key] = db[key] == true

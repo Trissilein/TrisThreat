@@ -47,6 +47,7 @@ local TIPS = {
     ["Number on the strip"] = "Strip mode only: shows the threat number next to the right end of the thin threat bar. Off = the bar alone.",
     ["Safe glow color"] = "Choose the color used around the recommended enemy.",
     ["Role"] = "Decides the color direction. Automatic detects tanks by stance, form or aura, then by group role or specialization. As a tank, holding the enemy is green; otherwise it is red.",
+    ["Bars"] = "Relative mode compares strip lengths on visible enemies you hold. The longest strip marks your largest readable lead. An amber dot marks absolute scaling when a lead cannot be compared.",
     ["Size"] = "Only for a freely dragged badge: scales it from half to double size.",
     ["Reset position"] = "Only for a freely dragged badge: back to the bar's top-left corner at normal size.",
     ["Enable TrisThreat"] = "Turns TrisThreat on or off.",
@@ -650,6 +651,9 @@ local function build()
     dropdown(roleBox, "Role", COL1, -8, "role", {
         { value = "auto", text = "Automatic" }, { value = "tank", text = "Tank" },
         { value = "damage", text = "Damage dealer" }, { value = "healer", text = "Healer" },
+    })
+    dropdown(roleBox, "Bars", COL2, -8, "threatScale", {
+        { value = "absolute", text = "Absolute" }, { value = "relative", text = "Relative" },
     })
     ns.detectedText = label(roleBox, "", "GameFontNormalSmall")
     ns.detectedText:SetPoint("TOPLEFT", roleBox, "TOPLEFT", COL1 + 2, -44)

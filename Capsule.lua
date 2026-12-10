@@ -411,30 +411,52 @@ local function isTargetPlate(plate)
     return plate ~= nil and plate == C_NamePlate.GetNamePlateForUnit("target")
 end
 
-----------------------------------------------------------------------------------------------------
--- Update
-----------------------------------------------------------------------------------------------------
+local function visiblePlate(plate)
+    if not plate then return false end
+    if type(plate.IsShown) == "function" then
+        local ok, shown = pcall(plate.IsShown, plate)
+        if ok and not issecretvalue(shown) and shown == false then return false end
+    end
+    return true
+end
 
-function ns.UpdateUnit(unit)
-    local db = TrisThreatDB
-    if not db then return end
-    local plate = C_NamePlate.GetNamePlateForUnit(unit)
-    if not plate then release(unit); return end
+local function shouldDisplay(unit, db)
     local attackable = UnitCanAttack("player", unit)
     if issecretvalue(attackable) then attackable = true end
     local dead = UnitIsDead(unit)
     if issecretvalue(dead) then dead = false end
-    if not attackable or dead
-        or not ns.ShouldShow(db, safeClassification(unit), IsInInstance and IsInInstance() or false,
-            IsInGroup and IsInGroup() or false) then
+    return attackable and not dead and ns.ShouldShow(db, safeClassification(unit),
+        IsInInstance and IsInInstance() or false, IsInGroup and IsInGroup() or false)
+end
+
+----------------------------------------------------------------------------------------------------
+-- Update
+----------------------------------------------------------------------------------------------------
+
+function ns.UpdateUnit(unit, relative)
+    local db = TrisThreatDB
+    if not db then return end
+    if db.threatScale == "relative" and relative == nil then
+        if ns.QueueRefresh then ns.QueueRefresh() else ns.RefreshAll() end
+        return
+    end
+    local relativeRow = relative and relative[unit]
+    local plate = relativeRow and relativeRow.plate or C_NamePlate.GetNamePlateForUnit(unit)
+    if not plate then release(unit); return end
+    if (relativeRow and not relativeRow.displayable) or (not relativeRow and not shouldDisplay(unit, db)) then
         release(unit); return
     end
-    local status = readStatus(unit)
+    local status
+    if relativeRow and relativeRow.hasStatus then status = relativeRow.status
+    else status = readStatus(unit) end
     if status == nil then release(unit); return end
 
     local role = ns.GetRole()
-    local offTank = status ~= false and role == "tank" and status < 3 and otherHolds(unit)
+    local offTank
+    if relativeRow and relativeRow.offTank ~= nil then offTank = relativeRow.offTank
+    else offTank = status ~= false and role == "tank" and status < 3 and otherHolds(unit) end
     local color = ns.COLORS[ns.StatusColorKey(status, role, offTank)] or ns.COLORS.unknown
+    local relativeFallback = relativeRow and relativeRow.fallback == true
     local _, _, _, scaled = pcall(UnitDetailedThreatSituation, "player", unit)
     -- Diagnostic: can the threat percentage be compared in Lua (readable) or only displayed (secret)? One line per change.
     if db.debugLog == true then
@@ -453,14 +475,21 @@ function ns.UpdateUnit(unit)
         color = ns.COLORS.offtank
     elseif holding and UnitThreatPercentageOfLead then
         -- Tanking: full and green with a big lead, shrinking and turning red as the next player closes in.
-        local okLead, lead = pcall(UnitThreatPercentageOfLead, "player", unit)
-        if not okLead then lead = nil end
+        local lead = relativeRow and relativeRow.lead
+        if relativeRow and relativeRow.leadUnavailable then lead = nil
+        elseif lead == nil then
+            local okLead
+            okLead, lead = pcall(UnitThreatPercentageOfLead, "player", unit)
+            if not okLead then lead = nil end
+        end
         -- Alone on the threat list there is no next player: a readable 0 means "all yours", so full and green.
         if lead ~= nil and not issecretvalue(lead) and lead <= 0 then lead = 200 end
         -- Nobody else on the threat list (solo, or the group has not touched it yet): the lead is then a secret 0
         -- (no next player), which would show an empty bar. The threat status of the others is readable, so
         -- check it: if none of them is on the list, it is all yours, full and green.
-        local alone = not ns.OthersOnThreatList(unit)
+        local alone
+        if relativeRow and relativeRow.alone ~= nil then alone = relativeRow.alone
+        else alone = not ns.OthersOnThreatList(unit) end
         if alone then
             fill, low, high = 1, 0, 1
             color = ns.COLORS.good
@@ -474,6 +503,7 @@ function ns.UpdateUnit(unit)
     elseif scaled ~= nil then
         color = curveColor(role, scaled) or color
     end
+    if relativeRow and relativeRow.fill ~= nil and not offTank then fill, low, high = relativeRow.fill, 0, 100 end
 
     local el = active[unit]
     if not el then el = acquire(); active[unit] = el end
@@ -481,7 +511,7 @@ function ns.UpdateUnit(unit)
     if el.parts and el.parts.uf ~= parts.uf and el.parts.blizzard then ns.SyncRoom(el.parts.uf, nil) end
     el.parts = parts
     ns.Arrange(el, parts)
-    ns.PaintElement(el, color, text, fill, isTargetPlate(plate), low, high)
+    ns.PaintElement(el, color, text, fill, isTargetPlate(plate), low, high, relativeFallback)
 
     -- Worth attacking (damage: nothing on you yet) or worth picking up (tank: lost it): the element grows (readable
     -- status), and the halo glows the stronger the lower your threat percentage is (secret value, via the curve).
@@ -512,6 +542,70 @@ local function plateUnit(plate)
     local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
     if unit == nil or issecretvalue(unit) then return nil end
     return unit
+end
+
+local function measuredTankLead(unit)
+    if type(UnitThreatPercentageOfLead) ~= "function" then return nil, false end
+    local ok, lead = pcall(UnitThreatPercentageOfLead, "player", unit)
+    if not ok or lead == nil then return nil, false end
+    if issecretvalue(lead) or type(lead) == "number" then return lead, true end
+    return nil, false
+end
+
+local function readableOwnership(unit)
+    if type(UnitDetailedThreatSituation) ~= "function" then return nil end
+    local ok, tanking = pcall(UnitDetailedThreatSituation, "player", unit)
+    if ok and type(tanking) == "boolean" and not issecretvalue(tanking) then return tanking end
+    return nil
+end
+
+-- Only comparable player-held visible rows with a readable positive lead join the relative cohort.
+local function relativeRows(plates, db, role)
+    if db.threatScale ~= "relative" then return nil end
+    local rows = {}
+    local leads, maximum = {}, 0
+    for _, plate in ipairs(plates) do
+        local unit = plateUnit(plate)
+        if unit then
+            local row = { plate = plate, displayable = visiblePlate(plate) and shouldDisplay(unit, db) }
+            rows[unit] = row
+            if role == "tank" and row.displayable then
+                local status = readStatus(unit)
+                row.hasStatus, row.status = true, status
+                if status == false then
+                    row.offTank, row.fallback = false, true
+                elseif status ~= nil then
+                    row.offTank = status < 3 and otherHolds(unit) or false
+                    if status >= 2 then
+                        row.alone = not ns.OthersOnThreatList(unit)
+                        local lead, measured = measuredTankLead(unit)
+                        local readable = measured and type(lead) == "number" and not issecretvalue(lead)
+                        if measured then row.lead = lead else row.leadUnavailable = true end
+                        local owns = status == 3 and true or readableOwnership(unit)
+                        if not row.offTank and owns == nil then
+                            row.fallback = true
+                        elseif not row.offTank and owns == true then
+                            if row.alone then
+                                -- No comparison target: keep absolute full-green rendering.
+                                if not readable then row.fallback = true end
+                            elseif readable and lead > 0 then
+                                leads[unit] = lead
+                                if lead > maximum then maximum = lead end
+                            else
+                                row.fallback = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if maximum > 0 then
+        for unit, lead in pairs(leads) do
+            rows[unit].fill = lead / maximum * 100
+        end
+    end
+    return rows
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -717,12 +811,18 @@ function ns.RefreshSafe()
 end
 
 function ns.RefreshAll()
+    local plates = C_NamePlate.GetNamePlates() or {}
+    local db = TrisThreatDB
+    local snapshot
+    if db and db.threatScale == "relative" then
+        snapshot = relativeRows(plates, db, ns.GetRole())
+    end
     local seen = {}
-    for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
+    for _, plate in ipairs(plates) do
         local unit = plateUnit(plate)
         if unit then
             seen[unit] = true
-            ns.UpdateUnit(unit)
+            ns.UpdateUnit(unit, snapshot)
         end
     end
     for unit in pairs(active) do
@@ -824,15 +924,18 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             end
         end)
     elseif event == "NAME_PLATE_UNIT_ADDED" then
-        ns.UpdateUnit(arg1)
+        if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true
+        else ns.UpdateUnit(arg1) end
         safeDirty = true
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         release(arg1)
+        if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true end
         safeDirty = true
         if arg1 == previewUnit then clearPreview(); if preview then preview:Hide() end end
     elseif event == "UNIT_THREAT_LIST_UPDATE" or event == "UNIT_THREAT_SITUATION_UPDATE" then
         if type(arg1) == "string" and not issecretvalue(arg1) and arg1:find("^nameplate") then
-            ns.UpdateUnit(arg1)
+            if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true
+            else ns.UpdateUnit(arg1) end
             safeDirty = true
         else
             dirty = true

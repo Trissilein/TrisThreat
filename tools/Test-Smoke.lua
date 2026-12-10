@@ -17,6 +17,7 @@ local returns = {
     Play = function(self) local finish = rawget(self, "__script_OnFinished"); if finish then finish(self) end end,
     GetWidth = function() return 190 end,
     GetHeight = function() return 20 end,
+    GetScale = function() return 1 end,
     GetFrameStrata = function() return "DIALOG" end,
     IsShown = function() return true end,
     IsVisible = function() return true end,
@@ -64,12 +65,18 @@ _G.CreateColor = function(r, g, b, a) return { r = r, g = g, b = b, GetRGB = fun
 _G.C_CurveUtil = { CreateColorCurve = function()
     local points = {}
     return { SetType = function() end, AddPoint = function(_, x, c) points[#points + 1] = { x, c } end,
-        Evaluate = function(_, x) local best = points[1][2]; for _, p in ipairs(points) do if x >= p[1] then best = p[2] end end; return best end }
+        Evaluate = function(_, x)
+            if _G.issecretvalue and _G.issecretvalue(x) then return points[#points][2] end
+            local best = points[1][2]; for _, p in ipairs(points) do if x >= p[1] then best = p[2] end end; return best
+        end }
 end }
 _G.Enum = { LuaCurveType = { Linear = 1 } }
 _G.C_Texture = { GetAtlasInfo = function() return {} end }
 _G.C_Timer = { After = function(_, fn) fn() end }
-_G.C_StringUtil = { RoundToNearestString = function(v) return tostring(math.floor(v + 0.5)) end }
+_G.C_StringUtil = { RoundToNearestString = function(v)
+    if _G.issecretvalue and _G.issecretvalue(v) then return "protected" end
+    return tostring(math.floor(v + 0.5))
+end }
 _G.UIDropDownMenu_SetWidth = function() end
 _G.UIDropDownMenu_Initialize = function(_, fn) fn() end
 _G.UIDropDownMenu_CreateInfo = function() return {} end
@@ -714,4 +721,142 @@ do
     ns.ReleaseForeign(el)
     check("release gives the icon its own position back", icon.x == 0)
     _G.hooksecurefunc = realHook
+end
+
+-- Relative strip width uses only comparable, player-held leads. Absolute values remain for fallbacks.
+do
+    local originalDB, realPaint = TrisThreatDB, ns.PaintElement
+    local real = {
+        getPlate = C_NamePlate.GetNamePlateForUnit, getPlates = C_NamePlate.GetNamePlates,
+        threat = UnitThreatSituation, detailed = UnitDetailedThreatSituation, lead = UnitThreatPercentageOfLead,
+        canAttack = UnitCanAttack, dead = UnitIsDead, classification = UnitClassification,
+        isInGroup = IsInGroup, isInRaid = IsInRaid, groupCount = GetNumSubgroupMembers,
+        exists = UnitExists, isUnit = UnitIsUnit, groupRole = UnitGroupRolesAssigned,
+    }
+    TrisThreatDB = ns.NormalizeDB({})
+    TrisThreatDB.role, TrisThreatDB.threatScale = "tank", "relative"
+    TrisThreatDB.mode, TrisThreatDB.stripText = "strip", false
+    TrisThreatDB.safeGlow, TrisThreatDB.colorBar, TrisThreatDB.debugLog = false, false, false
+
+    local plate1, frame1 = plate, uf
+    local bar2, frame2, plate2 = Stub(), Stub(), Stub()
+    frame2.HealthBarsContainer = { healthBar = bar2 }
+    frame2.PlayerLevelDiffFrame = Stub()
+    plate2.UnitFrame, plate2.namePlateUnitToken = frame2, "nameplate2"
+    plate1.namePlateUnitToken = "nameplate1"
+    local plates = { plate1, plate2 }
+    local byUnit = { nameplate1 = plate1, nameplate2 = plate2 }
+    local status, owns, leads, otherStatus = {}, {}, {}, {}
+    local unitByFrame = { [frame1] = "nameplate1", [frame2] = "nameplate2" }
+    local rendered = {}
+    C_NamePlate.GetNamePlates = function() return plates end
+    C_NamePlate.GetNamePlateForUnit = function(unit) return byUnit[unit] end
+    _G.UnitCanAttack = function() return true end
+    _G.UnitIsDead = function() return false end
+    _G.UnitClassification = function() return "elite" end
+    _G.IsInGroup = function() return true end
+    _G.IsInRaid = function() return false end
+    _G.GetNumSubgroupMembers = function() return 1 end
+    _G.UnitExists = function(unit) return unit == "party1" end
+    _G.UnitIsUnit = function() return false end
+    _G.UnitGroupRolesAssigned = function() return "DAMAGER" end
+    _G.UnitThreatSituation = function(unit, mob)
+        if unit == "player" then return status[mob] end
+        if unit == "party1" then return otherStatus[mob] end
+    end
+    _G.UnitDetailedThreatSituation = function(_, mob)
+        return owns[mob], status[mob], 60, 55, 1000
+    end
+    _G.UnitThreatPercentageOfLead = function(_, mob) return leads[mob] end
+    ns.PaintElement = function(el, color, text, value, selected, low, high, fallback)
+        local marker = el.relativeMarker
+        if marker and not rawget(marker, "__recordShown") then
+            marker.SetShown = function(self, shown) rawset(self, "__shown", shown) end
+            rawset(marker, "__recordShown", true)
+        end
+        local unit = el.parts and unitByFrame[el.parts.uf]
+        local result = realPaint(el, color, text, value, selected, low, high, fallback)
+        if unit then rendered[unit] = { value = value, low = low, high = high, text = text,
+            fallback = fallback, color = color, markerShown = marker and rawget(marker, "__shown") } end
+        return result
+    end
+
+    local function scan()
+        rendered = {}
+        ns.RefreshAll()
+    end
+    local function close(a, b) return math.abs(a - b) < 0.0001 end
+    status.nameplate1, status.nameplate2 = 2, 3
+    owns.nameplate1, owns.nameplate2 = true, true
+    leads.nameplate1, leads.nameplate2 = 120, 180
+    otherStatus.nameplate1, otherStatus.nameplate2 = 1, 1
+    scan()
+    check("relative lead normalizes visible tank rows", close(rendered.nameplate1.value, 200 / 3)
+        and rendered.nameplate1.low == 0 and rendered.nameplate1.high == 100
+        and rendered.nameplate2.value == 100)
+    check("relative width keeps absolute lead text", rendered.nameplate1.text == "120%")
+
+    leads.nameplate1, leads.nameplate2 = 150, 150
+    scan()
+    check("equal leads get equal full width", rendered.nameplate1.value == rendered.nameplate2.value
+        and rendered.nameplate1.value == 100)
+    leads.nameplate2 = 300
+    scan()
+    check("a larger lead shrinks another held strip", rendered.nameplate1.value == 50)
+    plates = { plate1 }
+    scan()
+    check("removing the largest lead rescales the remaining strip", rendered.nameplate1.value == 100
+        and rendered.nameplate2 == nil)
+
+    plates = { plate1, plate2 }
+    leads.nameplate2 = 600
+    scan()
+    check("reused nameplate joins with its new lead", rendered.nameplate1.value == 25 and rendered.nameplate2.value == 100)
+    leads.nameplate1, leads.nameplate2 = 0, 150
+    scan()
+    check("synthetic lone lead does not shrink comparable row", rendered.nameplate2.value == 100
+        and rendered.nameplate2.low == 0 and rendered.nameplate2.high == 100)
+
+    _G.IsInGroup = function() return false end
+    leads.nameplate1, leads.nameplate2 = 400, 120
+    scan()
+    check("alone rows keep absolute full-green fill without fallback marker",
+        rendered.nameplate1.low == 0 and rendered.nameplate1.high == 1 and not rendered.nameplate1.fallback
+        and rendered.nameplate1.color == ns.COLORS.good)
+
+    _G.IsInGroup = function() return true end
+    leads.nameplate1, leads.nameplate2 = SECRET, 100
+    scan()
+    check("protected lead stays absolute and shows fallback dot",
+        rendered.nameplate1.fallback == true and rendered.nameplate1.value == SECRET
+        and rendered.nameplate1.low == 100 and rendered.nameplate1.high == 200
+        and rendered.nameplate2.value == 100)
+    check("fallback dot stays visible with strip text off", TrisThreatDB.stripText == false
+        and rendered.nameplate1.markerShown == true and rendered.nameplate1.text == "protected%")
+
+    status.nameplate1, status.nameplate2 = 2, 3
+    owns.nameplate1, owns.nameplate2 = false, true
+    leads.nameplate1, leads.nameplate2 = 160, 100
+    scan()
+    check("status 2 without player ownership stays absolute", rendered.nameplate1.low == 100
+        and rendered.nameplate1.high == 200 and not rendered.nameplate1.fallback)
+    owns.nameplate1 = true
+    _G.UnitThreatSituation = function(unit, mob)
+        if unit == "player" then return status[mob] end
+        if unit == "party1" then return 3 end
+    end
+    scan()
+    check("status 2 ownership cannot normalize off-tank row", rendered.nameplate1.color == ns.COLORS.offtank
+        and rendered.nameplate1.low == 0 and rendered.nameplate1.high == 100
+        and rendered.nameplate1.value ~= 100)
+
+    ns.PaintElement = realPaint
+    TrisThreatDB = originalDB
+    C_NamePlate.GetNamePlateForUnit, C_NamePlate.GetNamePlates = real.getPlate, real.getPlates
+    _G.UnitThreatSituation, _G.UnitDetailedThreatSituation = real.threat, real.detailed
+    _G.UnitThreatPercentageOfLead = real.lead
+    _G.UnitCanAttack, _G.UnitIsDead, _G.UnitClassification = real.canAttack, real.dead, real.classification
+    _G.IsInGroup, _G.IsInRaid, _G.GetNumSubgroupMembers = real.isInGroup, real.isInRaid, real.groupCount
+    _G.UnitExists, _G.UnitIsUnit, _G.UnitGroupRolesAssigned = real.exists, real.isUnit, real.groupRole
+    ns.RefreshAll()
 end
