@@ -10,7 +10,7 @@ WoW Forever compatibility (beta): interface **16001** (`TrisThreat_Camelot.toc`)
 
 ## Features
 
-- **Threat bar:** your threat on each enemy, colored green to red. Tanks see their lead instead, with an absolute mode (the real lead on each enemy) and a relative mode (the enemies compared with each other). A glow marks enemies a tank holds safely.
+- **Threat bar:** your threat on each enemy, shown as an indicator, a bar or a colored nameplate, from green to red. Tanks see their lead instead, with an absolute mode (the real lead on each enemy) and a relative mode (the enemies compared with each other). A glow marks enemies a tank holds safely.
 - **Threat list:** who has how much threat on your target. Interactive mode makes the rows click-target buttons for healing.
 - **ManaGo:** one mana bubble per healer that turns red when mana runs low, with an optional warning sound.
 
