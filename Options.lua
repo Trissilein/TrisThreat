@@ -63,7 +63,13 @@ local TIPS = {
     ["Strength"] = "How bright the glow is right at the bar (its opacity).",
     ["Safe target glow"] = "Green glow on enemies a group tank holds with a clear lead while your threat is low. Not for tanks.",
     ["Show threat list"] = "A list like the damage meter: who has how much threat on your current target. Drag its header to move it.",
+    ["Enable ManaGo"] = "Shows a mana bubble for each of your group's healers.",
     ["Lock position"] = "The threat list cannot be dragged, and clicks go through it.",
+    ["Show in"] = "Where the threat list may appear: everywhere, only while you are in a party or raid, or only in dungeons and raids. The open settings window always shows it, so you can place it anywhere.",
+    ["Mode"] = "Sorted re-orders the rows live. Interactive gives every group member a row you can click to target them (healers); the order freezes when combat starts.",
+    ["Visibility"] = "When the threat list is shown: always, only in combat, or hidden.",
+    ["Test mode"] = "Fills the list with demo rows so you can adjust it without a target. Ends when combat starts.",
+    ["Appearance…"] = "Opens the list's own options: style, numbers, size, bar height, padding, transparency, background, text size, icons and colors.",
 }
 
 -- note (optional): function returning an extra line while the control is unavailable, else nil.
@@ -92,6 +98,19 @@ local function slot(key)
     return TrisThreatDB, key
 end
 
+-- key: a db key, { "subTable", "name" }, or { get = function(db), set = function(db, value) } for a value that is not
+-- stored as one key.
+local function read(key)
+    if type(key) == "table" and key.get then return key.get(TrisThreatDB) end
+    local t, k = slot(key)
+    return t[k]
+end
+local function write(key, value)
+    if type(key) == "table" and key.set then return key.set(TrisThreatDB, value) end
+    local t, k = slot(key)
+    t[k] = value
+end
+
 local function checkbox(parent, text, x, y, key, after)
     local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     check:SetPoint("TOPLEFT", parent, "TOPLEFT", x - 2, y)
@@ -101,12 +120,11 @@ local function checkbox(parent, text, x, y, key, after)
     check:SetHitRectInsets(0, -(check.label:GetStringWidth() + 4), 0, 0)
     addTooltip(check, text)
     check:SetScript("OnClick", function(self)
-        local t, k = slot(key)
-        t[k] = self:GetChecked() and true or false
+        write(key, self:GetChecked() and true or false)
         onLayoutChanged()
         if after then after() end
     end)
-    controls[#controls + 1] = function() local t, k = slot(key); check:SetChecked(t[k] == true) end
+    controls[#controls + 1] = function() check:SetChecked(read(key) == true) end
     return check
 end
 
@@ -173,20 +191,18 @@ end
 local SHOW_KEY = { get = ns.ShowChoice, set = ns.SetShowChoice }
 local COLOR_KEY = { get = ns.ColorChoice, set = ns.SetColorChoice }
 
--- The old Appearance / Role / Safe indicator / General sections are all inside Threat Bar now.
-local OLD_SECTIONS = { look = "threatBar", role = "threatBar", glow = "threatBar", general = "threatBar" }
-function ns.MigrateOpenSection(value) return OLD_SECTIONS[value] or value end
-
--- key: a db key, or { get = function(db), set = function(db, value) } for a choice that spans several keys.
+-- key: as for checkbox (a db key, a nested { "subTable", "name" }, or { get, set } for a choice that spans several keys).
 -- A choice with hidden = true is shown as the current text but not offered in the menu.
-local function dropdown(parent, text, x, y, key, choices, note)
+-- after: runs after every change. labelW: room for the label (default 64), for longer labels.
+local function dropdown(parent, text, x, y, key, choices, note, after, labelW)
+    labelW = labelW or 64
     local fs = label(parent, text)
     fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 2, y - 6)
     local dd = CreateFrame("Frame", nil, parent, "UIDropDownMenuTemplate")
-    dd:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 64, y + 2)
-    UIDropDownMenu_SetWidth(dd, COLW - 106)
-    local function get() if type(key) == "table" then return key.get(TrisThreatDB) end return TrisThreatDB[key] end
-    local function set(value) if type(key) == "table" then key.set(TrisThreatDB, value) else TrisThreatDB[key] = value end end
+    dd:SetPoint("TOPLEFT", parent, "TOPLEFT", x + labelW, y + 2)
+    UIDropDownMenu_SetWidth(dd, COLW - 42 - labelW)
+    local function get() return read(key) end
+    local function set(value) write(key, value) end
     local function textOf(value)
         for _, choice in ipairs(choices) do if choice.value == value then return L[choice.text] or choice.text end end
         return ""
@@ -201,6 +217,7 @@ local function dropdown(parent, text, x, y, key, choices, note)
                     set(choice.value)
                     UIDropDownMenu_SetText(dd, textOf(choice.value))
                     onLayoutChanged()
+                    if after then after() end
                 end
                 UIDropDownMenu_AddButton(info)
             end
@@ -474,6 +491,12 @@ end
 
 local ROLE_TEXT = { tank = "Tank", damage = "Damage dealer", healer = "Healer" }
 
+local function setEnabled(control, enabled)
+    if control.SetEnabled then control:SetEnabled(enabled) end
+    control:SetAlpha(enabled and 1 or 0.4)
+    if control.title then control.title:SetAlpha(enabled and 1 or 0.4) end
+end
+
 local function build()
     frame = CreateFrame("Frame", "TrisThreatOptions", UIParent, "BackdropTemplate")
     stylePanel(frame, 0.035, 0.04, 0.05)
@@ -548,11 +571,12 @@ local function build()
     end)
 
     -- Accordion under the preview: a header bar with +/-, the content below it. One section is open at a time (or none);
-    -- opening one closes the other, and the content slides open and shut. The open one is remembered.
+    -- opening one closes the other, and the content slides open and shut. Every time the window opens, Threat Bar is open.
     local sections, SLIDE = {}, 14 -- SLIDE: how fast the height catches up (1/s)
-    local openKey = ns.MigrateOpenSection(TrisThreatDB.openSection)
-    if openKey == nil then openKey = "threatBar" end
-    TrisThreatDB.openSection = openKey
+    local openKey = "threatBar"
+    TrisThreatDB.openSection = nil -- no longer saved
+    ns.OpenSection = function() return openKey end
+    ns.optionSections = sections
     -- The nameplate preview belongs to the Threat Bar section and shows only while it is open.
     local function hasNameplatePreview()
         return openKey == "threatBar"
@@ -604,7 +628,9 @@ local function build()
         relayout()
         if not moving then driver:SetScript("OnUpdate", nil) end
     end
-    local function section(key, title, height)
+    -- toggle (optional): { key = <db key as for checkbox>, tip = <TIPS key>, after = function } puts the feature's on/off
+    -- checkbox at the right end of the header, usable while the section is collapsed. A feature that is off greys the title.
+    local function section(key, title, height, toggle)
         local header = CreateFrame("Button", nil, frame)
         header:SetSize(WIDTH - 24, 24)
         local bg = header:CreateTexture(nil, "BACKGROUND")
@@ -614,7 +640,8 @@ local function build()
         header:SetScript("OnLeave", function() bg:SetColorTexture(0.35, 0.29, 0.18, 0.25) end)
         local arrow = label(header, "", "GameFontNormal")
         arrow:SetPoint("LEFT", 9, 0)
-        label(header, title, "GameFontNormal"):SetPoint("LEFT", 26, 0)
+        local titleText = label(header, title, "GameFontNormal")
+        titleText:SetPoint("LEFT", 26, 0)
         local box = CreateFrame("Frame", nil, frame)
         box:SetSize(WIDTH, height)
         box:SetClipsChildren(true) -- the content is cut off at the sliding edge
@@ -626,9 +653,25 @@ local function build()
             box:SetHeight(h)
             if key == openKey then sec.shown = h end
         end
+        if toggle then
+            -- A child button takes its own clicks, so using it does not open or close the section.
+            local check = CreateFrame("CheckButton", nil, header, "UICheckButtonTemplate")
+            check:SetSize(22, 22)
+            check:SetPoint("RIGHT", header, "RIGHT", -8, 0)
+            addTooltip(check, toggle.tip)
+            check:SetScript("OnClick", function(self)
+                write(toggle.key, self:GetChecked() and true or false)
+                toggle.after()
+            end)
+            controls[#controls + 1] = function()
+                local on = read(toggle.key) == true
+                check:SetChecked(on)
+                if on then titleText:SetTextColor(1, 0.82, 0) else titleText:SetTextColor(0.5, 0.5, 0.5) end
+            end
+            sec.toggle, sec.titleText = check, titleText
+        end
         header:SetScript("OnClick", function()
             openKey = openKey ~= key and key or false
-            TrisThreatDB.openSection = openKey
             if hasNameplatePreview() then ns.ShowPreview() else ns.HidePreview() end
             driver:SetScript("OnUpdate", function(_, elapsed) slide(elapsed) end)
         end)
@@ -637,7 +680,7 @@ local function build()
     end
 
     -- Threat Bar: everything about the bar on the nameplates, in four groups. y runs down from the box top.
-    local bar, barSection = section("threatBar", "Threat Bar", 0)
+    local bar, barSection = section("threatBar", "Threat Bar", 0, { key = "enabled", tip = "Show threat bar", after = onLayoutChanged })
     local function heading(text, y)
         local fs = label(bar, text, "GameFontNormalSmall")
         fs:SetTextColor(1, 0.82, 0.2)
@@ -655,13 +698,11 @@ local function build()
     drag:SetJustifyH("LEFT")
 
     local y = heading("Visibility", -36)
-    checkbox(bar, "Show threat bar", COL1, y, "enabled")
-    checkbox(bar, "Hide on trivial mobs", COL2, y, "hideTrivial")
-    y = y - 26
     dropdown(bar, "Show", COL1, y, SHOW_KEY, {
         { value = "always", text = "Always" }, { value = "solo", text = "Solo only" },
         { value = "group", text = "Group only" }, { value = "never", text = "Never", hidden = true },
     })
+    checkbox(bar, "Hide on trivial mobs", COL2, y - 1, "hideTrivial")
     y = heading("Look", y - 38)
     local lookTop = y
     checkbox(bar, "Auto adjust elements", COL1, y, "makeRoom")
@@ -775,7 +816,8 @@ local function build()
     end)
     frame.minimapShow = mini
 
-    local manaBox = section("manaGo", "ManaGo", ns.ManaGoOptionsHeight)
+    local manaBox = section("manaGo", "ManaGo", ns.ManaGoOptionsHeight, { key = { "manaGo", "enabled" }, tip = "Enable ManaGo",
+        after = function() if ns.RefreshManaGo then ns.RefreshManaGo() end; if ns.RefreshOptions then ns.RefreshOptions() end end })
     local refreshManaGo = ns.BuildManaGoOptions(manaBox)
     manaBox:SetScript("OnShow", refreshManaGo)
     ns.RefreshManaGoOptions = function()
@@ -783,13 +825,43 @@ local function build()
     end
     controls[#controls + 1] = ns.RefreshManaGoOptions
 
-    local listBox = section("threatList", "Threat list", 42)
-    checkbox(listBox, "Show threat list", COL1, -6, { "threatList", "enabled" }, ns.RefreshThreatList)
+    -- Threat list: what decides when and how it appears. The look (style, size, colors ...) is in its own dialog.
+    local listBox, listSection = section("threatList", "Threat list", 0, { key = { "threatList", "enabled" }, tip = "Show threat list",
+        after = function() onLayoutChanged(); ns.RefreshThreatList() end })
+    local ly = -6
+    dropdown(listBox, "Show in", COL1, ly, { "threatList", "zone" }, {
+        { value = "everywhere", text = "Everywhere" }, { value = "group", text = "Groups only" },
+        { value = "instance", text = "Dungeons and raids" },
+    }, nil, ns.RefreshThreatList, 84)
+    -- Mode and test mode live in ThreatList.lua (mode is refused in combat, test mode never starts there).
+    local combatNote = function() if InCombatLockdown and InCombatLockdown() then return "Cannot be changed in combat." end end
+    local listMode = dropdown(listBox, "Mode", COL2, ly, { get = function(db) return db.threatList.mode end,
+        set = function(_, value) ns.ChangeThreatList("mode", value) end }, {
+        { value = "sorted", text = "Sorted" }, { value = "interactive", text = "Interactive" },
+    }, combatNote, nil, 84)
+    ly = ly - 32
+    dropdown(listBox, "Visibility", COL1, ly, { "threatList", "visibility" }, {
+        { value = "always", text = "Always" }, { value = "combat", text = "In Combat" }, { value = "hidden", text = "Hidden" },
+    }, nil, ns.RefreshThreatList, 84)
+    checkbox(listBox, "Lock position", COL2, ly - 1, { "threatList", "locked" }, ns.RefreshThreatList)
+    ly = ly - 32
+    local listTest = checkbox(listBox, "Test mode", COL1, ly - 1, { get = function() return ns.ThreatListTesting() end,
+        set = function(_, value) ns.SetThreatListTest(value) end })
+    listTest.title = listTest.label -- dimmed with the checkbox
     local listSettings = CreateFrame("Button", nil, listBox, "UIPanelButtonTemplate")
     listSettings:SetSize(174, 24)
-    listSettings:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL2, -5)
-    listSettings:SetText(L["Threat list options"])
+    listSettings:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL2, ly + 1)
+    listSettings:SetText(L["Appearance…"])
+    addTooltip(listSettings, "Appearance…")
     listSettings:SetScript("OnClick", function() ns.OpenThreatListOptions() end)
+    listSection.setHeight(-ly + 28)
+    controls[#controls + 1] = function() -- no mode change and no new test mode in combat
+        local free = not (InCombatLockdown and InCombatLockdown())
+        local toggle = free and UIDropDownMenu_EnableDropDown or UIDropDownMenu_DisableDropDown
+        if toggle then toggle(listMode) end
+        setEnabled(listMode, free)
+        setEnabled(listTest, free)
+    end
 
     local order = { threatBar = 1, threatList = 2, manaGo = 3, general = 4 }
     table.sort(sections, function(a, b) return order[a.key] < order[b.key] end)
@@ -801,17 +873,15 @@ local function build()
         if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles hide again
     end)
     frame:SetScript("OnShow", function()
+        openKey = "threatBar" -- every opening starts on the first section, without sliding
+        for _, sec in ipairs(sections) do sec.shown = sec.key == openKey and sec.height or 0 end
+        driver:SetScript("OnUpdate", nil)
+        relayout()
         ns.RefreshMock()
         if hasNameplatePreview() then ns.ShowPreview() end
         ns.RefreshThreatList()
         if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles show while the settings are open
     end)
-end
-
-local function setEnabled(control, enabled)
-    if control.SetEnabled then control:SetEnabled(enabled) end
-    control:SetAlpha(enabled and 1 or 0.4)
-    if control.title then control.title:SetAlpha(enabled and 1 or 0.4) end
 end
 
 local function refresh()
@@ -839,6 +909,9 @@ local function refresh()
     if frame.minimapShow then frame.minimapShow:SetChecked(not TrisThreatDB.minimap.hide) end
 end
 ns.RefreshOptions = refresh
+function ns.SyncThreatListSection() -- the list resets its test mode when combat starts
+    if frame and frame:IsShown() then refresh() end
+end
 
 function ns.previewWanted() return frame ~= nil and frame:IsShown() end
 

@@ -1,5 +1,25 @@
 # TrisThreat
 
+## 0.4.1
+
+### Added
+
+- Threat list "Show in": show the list everywhere (default), only while you are in a party or raid, or only in dungeons and raids. It combines with Visibility and Mode, and the open settings window, the options dialog, test mode and moving the list always show it. Until now the list could seem to hide and reappear on its own as you changed zones or groups; now you choose where it appears.
+- ManaGo warning sound: the list now offers 18 built-in game sounds plus, if you use LibSharedMedia-3.0 (for example through a sound pack addon), every sound registered there under "SharedMedia". The menu scrolls and is grouped (Built-in, SharedMedia); picking a sound plays it, and the Play button plays the current one. Your saved choice carries over. A shared sound whose addon you remove falls back to None without errors.
+- ManaGo alarm threshold: a slider sets the mana percent below which the alarm fires, 5 to 60 % in steps of 5 (default 25 %). The pulse on protected values follows it.
+- ManaGo pull warning: when combat starts and a shown healer's mana is readable and below the threshold, the game can speak "<name> is low on mana" (option "Speak when a healer is low at the pull", off by default) and show a large "HEALER LOW ON MANA: <name>" text near the top of the screen for about 3 seconds (option "Show a warning text at the pull", on by default). Both have a Test button.
+
+### Changed
+
+- Settings window: Threat Bar, Threat list and ManaGo each have their on/off checkbox in the section header, so you can switch a feature on or off without opening its section; a feature that is off greys its title. The checkboxes "Show threat bar", "Show threat list" and "Enable ManaGo" inside the sections are gone, and the ManaGo rows moved up. The window now always opens with **Threat Bar** expanded instead of the section you last had open.
+- Threat list: mode, visibility, lock position and test mode moved from the options dialog to the **Threat list** section of the main settings window, next to the new "Show in" setting. The dialog (now opened with "Appearance...") keeps the look: style, numbers, size, bar height, padding, transparency, background, text size, spec icon, class color, revert and reset position.
+- ManaGo now shows only in dungeons and raids by default. The new setting "Show in" switches it to "Everywhere". The open settings window always shows the bubbles so you can edit them anywhere.
+- The empty grey "Select character" placeholder bubble now appears only while the settings window is open; with no bubble and the settings closed, ManaGo shows nothing. Add the first bubble in the settings.
+- ManaGo bubbles of players who left the group disappear. A bubble you moved, resized or docked from an auto healer is forgotten when that healer leaves; a character you picked by hand is only hidden and comes back when they rejoin. While the settings window is open such bubbles stay visible in grey so you can still edit or remove them.
+- ManaGo no longer puts a bubble on you by default. Your group's healers appear automatically (healers first). Every bubble, including the first, can be removed with the x; the x is hidden only on the last bubble when nothing else is shown. With no bubble at all, a grey "Select character" placeholder bubble stays so you can add one again. Bubbles you already saved are kept, and Reset ManaGo returns to the new defaults.
+- ManaGo lock now also locks the position: a locked bubble cannot be dragged. Clicking the name to pick a character still works, and right-click or the lock icon unlocks.
+- ManaGo low-mana alarm now fires once when mana drops below the alarm threshold, 25 % by default (the bubble colors are unchanged), and re-arms when mana is 2 % above it. It also fires again when you pull while a shown bubble is below the threshold, in addition to the alarm at the end of combat.
+
 ## 0.4.0
 
 ### Added

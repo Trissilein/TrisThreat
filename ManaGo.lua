@@ -9,11 +9,15 @@ local SIDES = { top = true, right = true, bottom = true, left = true }
 local NEXT_SIDE = { top = "right", right = "bottom", bottom = "left", left = "top" }
 local OLD_KEYS = { "hidden", "manual", "widgets", "group", "dock", "thresholds", "colors" }
 local GRAY = 0.5
-local RED = 0.33                        -- below this the bubble is red (= ns.MANAGO_STOPS[2][1])
+-- Low-mana alarm threshold in %: the alarm fires when a readable value drops below cfg.alarmBelow (the color ramp is separate)
+-- and is armed again once the value is back at or above threshold + gap (hysteresis).
+local ALARM = { default = 25, min = 5, max = 60, step = 5, gap = 2 }
+ns.MANAGO_ALARM = ALARM
 local CAP_W, CAP_H, GAP_Y = 36, 18, 1    -- hover capsule, constant on-screen size (the controls are counter-scaled)
 local FLASH = BUBBLE * 1.5
 local SOUND_GAP = 1.5                   -- s: one warning sound at most per this time, over all bubbles
 local dismissed = {} -- session only: auto bubbles the user removed
+local settling = false -- true for a few seconds after login / loading screens, see startGrace
 
 -- Fixed ramp: { percent / 100, r, g, b }. The curve for protected values and GetManaGoColor share it.
 ns.MANAGO_STOPS = {
@@ -25,16 +29,70 @@ ns.MANAGO_STOPS = {
 }
 ns.MANAGO_BAR_COLOR = { 0.16, 0.44, 1 } -- the bar is always mana blue
 
--- Warning sounds: ids from SOUNDKIT (Blizzard_SharedXML/Mainline/SoundKitConstants.lua, Gethe/wow-ui-source, branch forever).
+-- Warning sounds. Saved as a string key: "none", "kit:<SOUNDKIT name>" (built-in, below) or "lsm:<name>" (LibSharedMedia).
+-- Built-in ids: SOUNDKIT in Blizzard_SharedXML/Mainline/SoundKitConstants.lua (Gethe/wow-ui-source, branch forever), checked there.
 ns.MANAGO_SOUNDS = {
     { key = "none", label = "None" },
-    { key = "raid", label = "Raid warning", id = 8959 },   -- SOUNDKIT.RAID_WARNING
-    { key = "alarm", label = "Alarm", id = 12889 },        -- SOUNDKIT.ALARM_CLOCK_WARNING_3
-    { key = "ready", label = "Ready check", id = 8960 },   -- SOUNDKIT.READY_CHECK
-    { key = "ping", label = "Ping", id = 3175 },           -- SOUNDKIT.MAP_PING
+    { key = "kit:RAID_WARNING", label = "Raid warning", id = 8959 },
+    { key = "kit:ALARM_CLOCK_WARNING_3", label = "Alarm", id = 12889 },
+    { key = "kit:READY_CHECK", label = "Ready check", id = 8960 },
+    { key = "kit:MAP_PING", label = "Ping", id = 3175 },
+    { key = "kit:RAID_BOSS_EMOTE_WARNING", label = "Raid boss warning", id = 12197 },
+    { key = "kit:UI_RAID_BOSS_WHISPER_WARNING", label = "Raid boss whisper", id = 37666 },
+    { key = "kit:ALARM_CLOCK_WARNING_1", label = "Alarm clock 1", id = 18871 },
+    { key = "kit:ALARM_CLOCK_WARNING_2", label = "Alarm clock 2", id = 12867 },
+    { key = "kit:GM_CHAT_WARNING", label = "GM warning", id = 15273 },
+    { key = "kit:TELL_MESSAGE", label = "Whisper", id = 3081 },
+    { key = "kit:UI_BNET_TOAST", label = "Battle.net toast", id = 18019 },
+    { key = "kit:PVP_THROUGH_QUEUE", label = "Queue ready", id = 8459 },
+    { key = "kit:LFG_ROLE_CHECK", label = "Role check", id = 17317 },
+    { key = "kit:UI_LOSS_OF_CONTROL_START", label = "Loss of control", id = 34468 },
+    { key = "kit:UI_BATTLEGROUND_COUNTDOWN_FINISHED", label = "Countdown finished", id = 25478 },
+    { key = "kit:IG_PLAYER_INVITE", label = "Group invite", id = 880 },
+    { key = "kit:TUTORIAL_POPUP", label = "Tutorial popup", id = 7355 },
+    { key = "kit:UI_POWER_AURA_GENERIC", label = "Power aura", id = 23287 },
 }
 local SOUND_BY_KEY = {}
 for _, entry in ipairs(ns.MANAGO_SOUNDS) do SOUND_BY_KEY[entry.key] = entry end
+local OLD_SOUND_KEYS = { raid = "kit:RAID_WARNING", alarm = "kit:ALARM_CLOCK_WARNING_3", ready = "kit:READY_CHECK", ping = "kit:MAP_PING" }
+
+-- LibSharedMedia-3.0, media type "sound": optional, never embedded or required. Looked up on every call because the
+-- addons that register sounds may load after this one.
+local function sharedMedia()
+    if not LibStub then return nil end
+    local ok, lib = pcall(LibStub, "LibSharedMedia-3.0", true)
+    if ok and type(lib) == "table" then return lib end
+end
+
+-- Names of the registered shared sounds (sorted by the library); empty without the library. The library's own
+-- silent "None" entry is left out, the built-in None covers it.
+function ns.GetManaGoSharedSounds()
+    local names, lib = {}, sharedMedia()
+    if not (lib and lib.List) then return names end
+    local ok, list = pcall(lib.List, lib, "sound")
+    if ok and type(list) == "table" then
+        for _, name in ipairs(list) do
+            if type(name) == "string" and name ~= "" and name:lower() ~= "none" then names[#names + 1] = name end
+        end
+    end
+    return names
+end
+
+local function sharedFile(name)
+    local lib = sharedMedia()
+    if not (lib and lib.Fetch) then return nil end
+    local ok, file = pcall(lib.Fetch, lib, "sound", name, true)
+    if ok and ((type(file) == "string" and file ~= "") or type(file) == "number") then return file end
+end
+
+-- Key -> playable entry { key, label, id | file }; nil when the key is unknown or its shared sound is gone.
+function ns.ResolveManaGoSound(key)
+    key = OLD_SOUND_KEYS[key] or key
+    if SOUND_BY_KEY[key] then return SOUND_BY_KEY[key] end
+    local name = type(key) == "string" and key:match("^lsm:(.+)$")
+    local file = name and sharedFile(name)
+    if file then return { key = key, label = name, file = file, shared = true } end
+end
 
 -- Output channels for the warning sound (PlaySound's second argument) and the CVar that sets each channel's volume.
 ns.MANAGO_CHANNELS = {
@@ -96,15 +154,17 @@ local function lowerChannel(cvar, fraction)
     return true
 end
 
--- Plays a warning sound by key on the configured channel and volume; "none" and unknown keys stay silent.
+-- Plays a warning sound by key on the configured channel and volume; "none", unknown keys and vanished shared sounds
+-- stay silent. Built-ins go through PlaySound(id), shared sounds through PlaySoundFile(path or FileDataID).
 function ns.PlayManaGoSound(key)
-    local entry = SOUND_BY_KEY[key]
-    if not (entry and entry.id and type(PlaySound) == "function") then return false end
+    local entry = ns.ResolveManaGoSound(key)
+    local play = entry and (entry.id and PlaySound or entry.file and PlaySoundFile)
+    if type(play) ~= "function" then return false end
     local cfg = type(TrisThreatDB) == "table" and TrisThreatDB.manaGo or {}
     local channel = CHANNEL_BY_KEY[cfg.warnChannel] or CHANNEL_BY_KEY.Master
     local volume = type(cfg.warnVolume) == "number" and math.max(0, math.min(100, cfg.warnVolume)) or 100
     local lowered = volume < 100 and lowerChannel(channel.cvar, volume / 100)
-    local ok = pcall(PlaySound, entry.id, channel.key)
+    local ok = pcall(play, entry.id or entry.file, channel.key)
     if lowered then
         if ok and C_Timer and C_Timer.After then
             volumeToken = volumeToken + 1
@@ -124,6 +184,11 @@ guard:SetScript("OnEvent", function() ns.RestoreManaGoVolume() end)
 local function number(value, fallback, low, high)
     if secret(value) or type(value) ~= "number" or value ~= value then return fallback end
     return math.max(low, math.min(high, value))
+end
+-- Alarm threshold of a saved table, in % (5 to 60 in steps of 5, default 25).
+local function alarmLevel(cfg)
+    local level = number(type(cfg) == "table" and cfg.alarmBelow or nil, ALARM.default, ALARM.min, ALARM.max)
+    return math.floor(level / ALARM.step + 0.5) * ALARM.step
 end
 local function get(fn, ...)
     if type(fn) ~= "function" then return nil end
@@ -165,16 +230,17 @@ function ns.BuildManaGoCurve()
     if ok then return curve end
 end
 
--- Step curve for the pulse overlay: alpha 1 below the red threshold, 0 above. The 0.329 point keeps the step on the
--- right side of 0.33 whether the client snaps to the previous or the next point.
-function ns.BuildManaGoAlphaCurve()
+-- Step curve for the pulse overlay: alpha 1 below the alarm threshold (percent, default: the saved one), 0 above. The
+-- point just under it keeps the step on the right side of the threshold whether the client snaps to the previous or the next point.
+function ns.BuildManaGoAlphaCurve(percent)
     if not (C_CurveUtil and C_CurveUtil.CreateCurve and Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step) then return nil end
+    local below = percent or alarmLevel(TrisThreatDB and TrisThreatDB.manaGo)
     local ok, c = pcall(function()
         local c = C_CurveUtil.CreateCurve()
         c:SetType(Enum.LuaCurveType.Step)
         c:AddPoint(0, 1)
-        c:AddPoint(RED - 0.001, 1)
-        c:AddPoint(RED, 0)
+        c:AddPoint(below / 100 - 0.001, 1)
+        c:AddPoint(below / 100, 0)
         c:AddPoint(1, 0)
         return c
     end)
@@ -192,12 +258,6 @@ end
 local function homeRealm()
     return get(GetNormalizedRealmName) or get(GetRealmName)
 end
-local function unitKey(unit)
-    if type(UnitFullName) ~= "function" then return nil end
-    local ok, name, realm = pcall(UnitFullName, unit)
-    if not ok then return nil end
-    return ns.ManaGoKey(name, realm, homeRealm())
-end
 
 function ns.ResolveManaGo(who, candidates)
     if not who then return nil end
@@ -210,16 +270,23 @@ local function newLight(who, x, y)
     return { who = who, x = x, y = y, scale = 1, bar = "bottom", name = "top" }
 end
 
-local function seed(cfg)
-    local key = unitKey("player")
-    cfg.lights = { newLight(key, 0, 100) }
-    cfg.pendingSelf = key == nil or nil -- the player's name is not known yet: Refresh fills it in
-end
-
+-- No light is bound to the player by default: the group's healers come from Auto, and an empty view shows the
+-- placeholder bubble (cfg.placeholder), which turns into the first saved light when a character is chosen.
 function ns.ResetManaGo(cfg)
     for key in pairs(dismissed) do dismissed[key] = nil end
-    seed(cfg)
+    cfg.lights, cfg.placeholder = {}, nil
     return ns.NormalizeManaGo(cfg)
+end
+
+local function normalizeLight(light)
+    light.who = type(light.who) == "string" and light.who ~= "" and light.who or nil
+    light.x = number(light.x, 0, -10000, 10000)
+    light.y = number(light.y, 0, -10000, 10000)
+    light.scale = number(light.scale, 1, 0.5, 2)
+    light.bar = SIDES[light.bar] and light.bar or "bottom"
+    light.name = SIDES[light.name] and light.name or "top"
+    light.auto = light.auto == true or nil -- came from an auto bubble: removed when its character leaves the group
+    return light
 end
 
 -- Repairs the saved table in place; old fields (hidden/manual/widgets/group/dock/thresholds/colors) are dropped.
@@ -230,27 +297,30 @@ function ns.NormalizeManaGo(cfg)
     cfg.auto = cfg.auto ~= false
     cfg.locked = cfg.locked == true
     cfg.visibility = (cfg.visibility == "combat" or cfg.visibility == "idle") and cfg.visibility or "always"
-    cfg.warnSound = SOUND_BY_KEY[cfg.warnSound] and cfg.warnSound or "none"
+    cfg.zone = cfg.zone == "everywhere" and "everywhere" or "instance" -- default: dungeons and raids only
+    -- Old keys are migrated. A shared-media key stays even while the library is absent (it may load later); it then
+    -- resolves to nothing and plays nothing, see ns.ResolveManaGoSound.
+    local sound = OLD_SOUND_KEYS[cfg.warnSound] or cfg.warnSound
+    local shared = type(sound) == "string" and #sound <= 200 and sound:find("^lsm:.") ~= nil
+    cfg.warnSound = (SOUND_BY_KEY[sound] or shared) and sound or "none"
+    cfg.alarmBelow = alarmLevel(cfg)
+    cfg.speakPull = cfg.speakPull == true
+    cfg.pullText = cfg.pullText ~= false
     cfg.warnChannel = CHANNEL_BY_KEY[cfg.warnChannel] and cfg.warnChannel or "Master"
     cfg.warnVolume = math.floor(number(cfg.warnVolume, 100, 0, 100) + 0.5)
-    cfg.pendingSelf = cfg.pendingSelf == true or nil
+    cfg.pendingSelf = nil -- old start-bubble-on-the-player marker; saved lights stay as they are
     local lights = type(cfg.lights) == "table" and cfg.lights or {}
     local kept = {}
     for _, light in ipairs(lights) do
         if type(light) == "table" and #kept < MAX_LIGHTS then
-            light.who = type(light.who) == "string" and light.who ~= "" and light.who or nil
-            light.x = number(light.x, 0, -10000, 10000)
-            light.y = number(light.y, 0, -10000, 10000)
-            light.scale = number(light.scale, 1, 0.5, 2)
-            light.bar = SIDES[light.bar] and light.bar or "bottom"
-            light.name = SIDES[light.name] and light.name or "top"
-            kept[#kept + 1] = light
+            kept[#kept + 1] = normalizeLight(light)
         end
     end
     for i = #lights, 1, -1 do lights[i] = nil end
     for i, light in ipairs(kept) do lights[i] = light end
     cfg.lights = lights
-    if #lights == 0 then seed(cfg) end
+    cfg.placeholder = normalizeLight(type(cfg.placeholder) == "table" and cfg.placeholder or { x = 0, y = 100 })
+    cfg.placeholder.who = nil
     return cfg
 end
 
@@ -261,18 +331,23 @@ function ns.ClampManaGoPosition(config, width, height, screenWidth, screenHeight
 end
 
 -- Friendly players of the group (the player always), with Name-Realm key, class and role.
+-- The result's .unsure is true when the roster cannot be trusted yet (group but no members counted, a counted unit
+-- missing, a name unreadable): nobody may be treated as "left" then.
 function ns.GetManaGoCandidates()
     local units = { "player" }
+    local unsure = false
     if get(IsInRaid) then
         for i = 1, get(GetNumGroupMembers) or 0 do units[#units + 1] = "raid" .. i end
     elseif get(IsInGroup) then
         for i = 1, get(GetNumSubgroupMembers) or 0 do units[#units + 1] = "party" .. i end
     end
+    if get(IsInGroup) and (get(GetNumGroupMembers) or 0) == 0 then unsure = true end
     local result, seen = {}, {}
     for _, unit in ipairs(units) do
         if get(UnitExists, unit) and get(UnitIsPlayer, unit) then
             local ok, name, realm = pcall(UnitFullName, unit)
             local key = ok and ns.ManaGoKey(name, realm, homeRealm())
+            if not key then unsure = true end
             if key and not seen[key] then
                 local classOK, _, class = pcall(UnitClass, unit)
                 seen[key] = true
@@ -282,21 +357,38 @@ function ns.GetManaGoCandidates()
                     role = get(UnitGroupRolesAssigned, unit),
                 }
             end
+        elseif unit ~= "player" then
+            unsure = true -- counted member whose unit is not there (yet)
         end
     end
-    return result
+    -- healers first (the main healer leads), then group order; the player gets no special place
+    local ordered = { unsure = unsure }
+    for _, healer in ipairs({ true, false }) do
+        for _, candidate in ipairs(result) do
+            if (candidate.role == "HEALER") == healer then ordered[#ordered + 1] = candidate end
+        end
+    end
+    return ordered
 end
 
 -- One entry per bubble: the saved lights, then (Auto) one temporary bubble per healer that has none.
--- A temporary bubble becomes a saved one as soon as it is touched.
-function ns.BuildManaGoView(cfg, candidates, dismissed)
+-- A temporary bubble becomes a saved one as soon as it is touched. An empty view gets the placeholder
+-- (index 0, cfg.placeholder): it is edited in place and becomes lights[1] when a character is chosen.
+-- A saved light whose character is not in the group is hidden (it stays saved), unless showAbsent (settings open)
+-- or the roster is not trustworthy yet (candidates.unsure): then it is shown grey.
+function ns.BuildManaGoView(cfg, candidates, dismissed, showAbsent, showPlaceholder)
     local view, assigned = {}, {}
+    local keep = showAbsent or candidates.unsure
     for i, light in ipairs(cfg.lights) do
-        view[i] = { light = light, index = i, candidate = ns.ResolveManaGo(light.who, candidates) }
+        local candidate = ns.ResolveManaGo(light.who, candidates)
+        if candidate or keep or not light.who then
+            view[#view + 1] = { light = light, index = i, candidate = candidate }
+        end
         if light.who then assigned[light.who] = true end
     end
     if cfg.auto then
-        local base, count = cfg.lights[#cfg.lights], 0
+        local last = cfg.lights[#cfg.lights]
+        local base, count = last or cfg.placeholder or newLight(nil, 0, 100), last and 0 or -1
         for _, candidate in ipairs(candidates) do
             if #view >= MAX_VIEW then break end
             if candidate.role == "HEALER" and not assigned[candidate.key] and not (dismissed and dismissed[candidate.key]) then
@@ -307,13 +399,18 @@ function ns.BuildManaGoView(cfg, candidates, dismissed)
             end
         end
     end
+    if #view == 0 and cfg.placeholder and showPlaceholder then
+        view[1] = { light = cfg.placeholder, index = 0, placeholder = true }
+    end
     return view
 end
 
--- Which hover controls a bubble offers. The first bubble has no x: only the Enable option removes it.
-function ns.ManaGoControls(index, count, locked)
+-- Which hover controls a bubble offers. index 0 = the placeholder (no + and no x). Any other bubble can be removed,
+-- unless it is the only one shown (shown = number of bubbles on screen, default count).
+function ns.ManaGoControls(index, count, locked, shown)
     local free = not locked
-    return { plus = free and count < MAX_LIGHTS, close = free and index >= 2, size = free, dock = free, lock = locked == true }
+    local real = index >= 1
+    return { plus = free and real and count < MAX_LIGHTS, close = free and real and (shown or count) >= 2, size = free, dock = free, lock = locked == true }
 end
 
 -- Anchor of the bar or name on one side of the bubble. The side vocabulary and the gaps come from the
@@ -577,8 +674,8 @@ end
 -- Runtime
 ----------------------------------------------------------------------------------------------------
 
-local driver, curve, alphaCurve, dragging, view
-local wasRed, lastSound, combatEnded = {}, nil, false -- wasRed[Name-Realm]: last readable state; combatEnded: set while the combat-end refresh runs
+local driver, curve, alphaCurve, alphaFor, dragging, view
+local alarmed, lastSound, combatEnded, combatStarted = {}, nil, false, false -- alarmed[Name-Realm]: alarm already fired, not re-armed yet; combatEnded / combatStarted: set while that combat refresh runs
 local pool, count, sinceHover = {}, 0, 0
 
 local function currentConfig()
@@ -591,6 +688,148 @@ local function classColor(class)
     return 1, 1, 1
 end
 
+----------------------------------------------------------------------------------------------------
+-- Pull announcement: readable low bubbles at the start of combat -> spoken line and/or warning text
+----------------------------------------------------------------------------------------------------
+
+local PULL = {}                              -- filled by updatePower while combatStarted: { name, class, value }
+local WARN = { hold = 2.2, fade = 0.8 }      -- s: the warning text stays, then fades out (~3 s together); WARN.frame is made on first use
+ns.MANAGO_WARNING = WARN
+
+local function readableName(name)
+    return type(name) == "string" and not secret(name) and name ~= ""
+end
+
+-- Voice selection and the SpeakText call follow WoWraVox (WoWraVox.lua: localeVoiceID, getDefaultVoiceID, playTTS):
+-- the game language is matched against words in the voice name ("Microsoft Hedda - German (Germany)"), English prefers
+-- Microsoft Mark, otherwise the system default voice when it fits the language, else the first voice. Rate 0 = normal speed.
+local TTS = {}
+TTS.words = {
+    deDE = { "german", "deutsch" }, enUS = { "english", "englisch" }, enGB = { "english", "englisch" },
+    frFR = { "french", "fran" }, esES = { "spanish", "espa" }, esMX = { "spanish", "espa" },
+    itIT = { "italian", "italiano" }, ptBR = { "portuguese", "portugu" }, ruRU = { "russian", "русск" },
+    koKR = { "korean", "한국" }, zhCN = { "chinese", "中文" }, zhTW = { "chinese", "中文" },
+}
+
+function TTS.voices()
+    if C_VoiceChat and C_VoiceChat.GetTtsVoices then
+        local ok, voices = pcall(C_VoiceChat.GetTtsVoices)
+        if ok and type(voices) == "table" then return voices end
+    end
+    return {}
+end
+
+function TTS.fits(voice)
+    local words = TTS.words[GetLocale and GetLocale() or "enUS"]
+    local name = voice and type(voice.name) == "string" and voice.name:lower()
+    if not (words and name) then return false end
+    for _, word in ipairs(words) do
+        if name:find(word, 1, true) then return true end
+    end
+    return false
+end
+
+function TTS.system()
+    if C_TTSSettings and C_TTSSettings.GetVoiceOptionID and Enum and Enum.TtsVoiceType then
+        local ok, voiceID = pcall(C_TTSSettings.GetVoiceOptionID, Enum.TtsVoiceType.Standard)
+        if ok and type(voiceID) == "number" then return voiceID end
+    end
+end
+
+function TTS.voiceID()
+    local voices = TTS.voices()
+    local locale = GetLocale and GetLocale() or "enUS"
+    if locale == "enUS" or locale == "enGB" then
+        for _, voice in ipairs(voices) do
+            if type(voice.voiceID) == "number" and type(voice.name) == "string"
+                and voice.name:lower():find("%f[%a]microsoft mark%f[%A]") then
+                return voice.voiceID
+            end
+        end
+    end
+    local default = TTS.system()
+    for _, voice in ipairs(voices) do
+        if voice.voiceID == default and TTS.fits(voice) then return default end
+    end
+    for _, voice in ipairs(voices) do
+        if TTS.fits(voice) then return voice.voiceID end
+    end
+    return default or (voices[1] and voices[1].voiceID) or 0
+end
+
+-- "<name> is low on mana" (without the name when it is unreadable). Returns true when SpeakText was called.
+function ns.SpeakManaGo(name)
+    if not (C_VoiceChat and C_VoiceChat.SpeakText) then return false end
+    local message = readableName(name) and string.format(text("%s is low on mana"), name) or text("A healer is low on mana")
+    local cfg = currentConfig()
+    local volume = number(cfg and cfg.warnVolume, 100, 0, 100)
+    return (pcall(C_VoiceChat.SpeakText, TTS.voiceID(), message, 0, volume, false))
+end
+
+local function colored(name, class)
+    local r, g, b = classColor(class)
+    return string.format("|cff%02x%02x%02x%s|r", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), name)
+end
+
+-- Big centered warning near the top of the screen: "HEALER LOW ON MANA: Name" (class-colored names, up to three),
+-- holds, fades out and hides itself. lows = list of { name, class }.
+function ns.ShowManaGoWarning(lows)
+    local f = WARN.frame
+    if not f then
+        f = CreateFrame("Frame", nil, UIParent)
+        f:SetSize(700, 50)
+        f:SetPoint("TOP", UIParent, "TOP", 0, -160)
+        f:SetFrameStrata("HIGH")
+        f:EnableMouse(false)
+        f.text = f:CreateFontString(nil, "OVERLAY")
+        f.text:SetFont(STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF", 30, "OUTLINE")
+        f.text:SetAllPoints()
+        f.text:SetTextColor(1, 0.25, 0.2)
+        f:Hide()
+        WARN.frame = f
+    end
+    local names = {}
+    for _, low in ipairs(lows) do
+        if #names < 3 and readableName(low.name) then names[#names + 1] = colored(low.name, low.class) end
+    end
+    local line = text("HEALER LOW ON MANA")
+    if #names > 0 then line = line .. ": " .. table.concat(names, ", ") end
+    f.text:SetText(line)
+    WARN.age = 0
+    f:SetAlpha(1)
+    f:Show()
+    f:SetScript("OnUpdate", function(self, elapsed)
+        WARN.age = WARN.age + (elapsed or 0)
+        if WARN.age >= WARN.hold + WARN.fade then
+            self:SetScript("OnUpdate", nil)
+            self:Hide()
+        elseif WARN.age > WARN.hold then
+            self:SetAlpha(1 - (WARN.age - WARN.hold) / WARN.fade)
+        end
+    end)
+end
+
+-- Pull: spoken line and warning text for the readable bubbles that were below the threshold when combat started.
+-- Both only fire here, not on every drop. The spoken line names the lowest one; the text lists up to three.
+function ns.ManaGoPullAlert(lows)
+    local cfg = currentConfig()
+    if not (cfg and #lows > 0) then return end
+    local lowest = lows[1]
+    for _, low in ipairs(lows) do
+        if low.value < lowest.value then lowest = low end
+    end
+    if cfg.pullText ~= false then pcall(ns.ShowManaGoWarning, lows) end
+    if cfg.speakPull then ns.SpeakManaGo(lowest.name) end
+end
+
+-- Options test buttons: the player as the low healer, whatever the checkboxes say.
+local function testLow()
+    local ok, name, class = pcall(function() local n = UnitName("player"); local _, c = UnitClass("player"); return n, c end)
+    return { { name = ok and name or nil, class = ok and class or nil, value = 0 } }
+end
+function ns.TestManaGoSpeech() return ns.SpeakManaGo(testLow()[1].name) end
+function ns.TestManaGoWarning() ns.ShowManaGoWarning(testLow()) end
+
 local function grayOut(f)
     f.bar:SetValue(0)
     f.light:SetVertexColor(GRAY, GRAY + 0.02, GRAY + 0.06)
@@ -598,7 +837,7 @@ local function grayOut(f)
 end
 
 -- Low-mana warning (flash + sound) for one bubble. The sound is also limited over all bubbles (SOUND_GAP), so a wipe
--- that turns five bubbles red at once makes one sound, not five.
+-- that drops five bubbles under the threshold at once makes one sound, not five.
 local function warn(f)
     f.flashGroup:Stop()
     f.flashGroup:Play()
@@ -611,13 +850,14 @@ local function warn(f)
 end
 
 -- Readable vs protected power (the hard rule: a protected value is never compared and never used in arithmetic).
---  * Readable (own bubble, out of combat, most open-world cases): the value is compared with RED here, so Lua knows
---    when a bubble ENTERS red. Green -> red flashes three times and plays the sound once; red -> red does nothing.
---    When combat ends (PLAYER_REGEN_ENABLED) every bubble that is still red flashes and sounds once more.
+--  * Readable (own bubble, out of combat, most open-world cases): the value is compared with the threshold (cfg.alarmBelow, default 25 %) here, so Lua
+--    knows when a bubble DROPS under it. That flashes three times and plays the sound once; it re-arms only when the
+--    value is back at or above threshold + 2 (hysteresis). When combat starts (PLAYER_REGEN_DISABLED) and when it ends
+--    (PLAYER_REGEN_ENABLED) every readable bubble that is below the threshold flashes and sounds once more.
 --  * Protected (group units in combat or instances): there is no boolean to branch on. The value only goes into
---    SetValue, the color curve and the alpha curve. The alpha curve is a step (1 below RED, 0 above): the client
---    evaluates it and updatePower hands the result to SetAlpha of a looping pulse overlay, so a red bubble pulses
---    without Lua ever knowing. No flash, no sound in that case.
+--    SetValue, the color curve and the alpha curve. The alpha curve is a step (1 below the threshold, 0 above; rebuilt when the threshold changes): the
+--    client evaluates it and updatePower hands the result to SetAlpha of a looping pulse overlay, so a low bubble
+--    pulses without Lua ever knowing. No flash, no sound in that case.
 local function updatePower(f)
     local unit = f.unit
     if not unit then return grayOut(f) end
@@ -628,9 +868,17 @@ local function updatePower(f)
     f.bar:SetValue(value)
     if not secret(value) then
         f.pulse:SetAlpha(0)
-        local red = value < RED
-        if red and (combatEnded or not wasRed[f.key]) then warn(f) end
-        wasRed[f.key] = red
+        local below = alarmLevel(currentConfig())
+        if value < below / 100 then
+            if combatEnded or combatStarted or not alarmed[f.key] then warn(f) end
+            alarmed[f.key] = true
+            if combatStarted then
+                local who = f.entry and f.entry.candidate
+                PULL[#PULL + 1] = { name = who and who.name, class = who and who.class, value = value }
+            end
+        elseif value >= (below + ALARM.gap) / 100 then
+            alarmed[f.key] = nil
+        end
         f.light:SetVertexColor(ns.GetManaGoColor(value * 100))
         return
     end
@@ -682,8 +930,8 @@ local function applyEntry(f, entry)
     f:SetAlpha(candidate and 1 or 0.55)
 end
 
--- Hover controls (capsules beside the bubble), only out of combat: x on bubbles 2+, + / resize / bar and name position
--- unless locked, a lock capsule when locked.
+-- Hover controls (capsules beside the bubble), only out of combat: x unless it is the only bubble, + / resize / bar and name position
+-- unless locked, a lock capsule when locked. Locked also means no dragging (OnDragStart); picking the character stays allowed.
 function ns.UpdateManaGoHover()
     local cfg = currentConfig()
     if not cfg then return end
@@ -692,7 +940,7 @@ function ns.UpdateManaGoHover()
         local f = pool[i]
         local over = not combat and (f.sizing or f:IsMouseOver() or f.barBox:IsMouseOver() or f.nameButton:IsMouseOver()
             or (f.controls:IsShown() and f.zone:IsMouseOver()))
-        local state = ns.ManaGoControls(f.entry.index, #cfg.lights, cfg.locked)
+        local state = ns.ManaGoControls(f.entry.index, #cfg.lights, cfg.locked, count)
         f.controls:SetShown(over and true or false)
         f.plus:SetShown(state.plus)
         f.close:SetShown(state.close)
@@ -708,6 +956,7 @@ local function adopt(f)
     local entry, cfg = f.entry, currentConfig()
     if not (entry and cfg) then return nil end
     if entry.virtual then
+        entry.light.auto = true
         cfg.lights[#cfg.lights + 1] = entry.light
         entry.virtual, entry.index = nil, #cfg.lights
     end
@@ -723,9 +972,18 @@ local function change(f, fn)
 end
 
 local function assign(f, candidate)
+    local cfg, entry = currentConfig(), f.entry
+    if cfg and entry and entry.placeholder then -- the placeholder becomes the first saved light, same place and look
+        local p = cfg.placeholder
+        local light = newLight(candidate.key, p.x, p.y)
+        light.scale, light.bar, light.name = p.scale, p.bar, p.name
+        cfg.lights[#cfg.lights + 1] = light
+        dismissed[candidate.key] = nil
+        return ns.RefreshManaGo()
+    end
     local light = adopt(f)
     if light then
-        light.who = candidate.key
+        light.who, light.auto = candidate.key, nil -- picked by hand: kept when the character leaves
         dismissed[candidate.key] = nil
     end
     ns.RefreshManaGo()
@@ -806,7 +1064,8 @@ local function newFrame()
     f:SetClampedToScreen(true)
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", function(self)
-        if InCombatLockdown() or not adopt(self) then return end
+        local cfg = currentConfig()
+        if InCombatLockdown() or not cfg or cfg.locked or not adopt(self) then return end
         dragging = self
         self:StartMoving()
     end)
@@ -844,9 +1103,10 @@ local function newFrame()
     f.close:SetScript("OnClick", function()
         local cfg, entry = currentConfig(), f.entry
         if not cfg or InCombatLockdown() or cfg.locked or not entry then return end
+        if not ns.ManaGoControls(entry.index, #cfg.lights, false, count).close then return end
         if entry.virtual then
             dismissed[entry.light.who] = true -- until the next session or until Auto is switched off and on
-        elseif ns.ManaGoControls(entry.index, #cfg.lights, false).close then
+        else
             table.remove(cfg.lights, entry.index)
         end
         ns.RefreshManaGo()
@@ -871,8 +1131,15 @@ function ns.RefreshManaGo()
     -- "In combat" hides the bubbles out of combat, "Out of combat" hides them in combat; the open settings window
     -- always shows them so they can still be edited.
     local inCombat = InCombatLockdown()
-    local waiting = cfg and ((cfg.visibility == "combat" and not inCombat) or (cfg.visibility == "idle" and inCombat))
-        and not (ns.previewWanted and ns.previewWanted())
+    local preview = (ns.previewWanted and ns.previewWanted()) and true or false
+    local wrongZone = false
+    if cfg and cfg.zone ~= "everywhere" then
+        local ok, _, kind = pcall(IsInInstance)
+        if not ok then kind = nil end
+        wrongZone = not (kind == "party" or kind == "raid" or kind == "scenario")
+    end
+    local waiting = cfg and ((cfg.visibility == "combat" and not inCombat) or (cfg.visibility == "idle" and inCombat) or wrongZone)
+        and not preview
     if not cfg or not cfg.enabled or waiting then
         for _, f in ipairs(pool) do f:Hide() end
         count, view = 0, nil
@@ -881,6 +1148,9 @@ function ns.RefreshManaGo()
             driver:UnregisterAllEvents()
             driver:SetScript("OnUpdate", nil)
             pcall(driver.RegisterEvent, driver, inCombat and "PLAYER_REGEN_ENABLED" or "PLAYER_REGEN_DISABLED")
+            for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }) do
+                pcall(driver.RegisterEvent, driver, event)
+            end
             return
         end
         if driver then
@@ -889,7 +1159,7 @@ function ns.RefreshManaGo()
         end
         return
     end
-    for _, event in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED", "PLAYER_ENTERING_WORLD", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED" }) do
+    for _, event in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED" }) do
         pcall(driver.RegisterEvent, driver, event)
     end
     driver:SetScript("OnUpdate", function(_, elapsed)
@@ -900,32 +1170,60 @@ function ns.RefreshManaGo()
         end
     end)
     curve = curve or ns.BuildManaGoCurve()
-    alphaCurve = alphaCurve or ns.BuildManaGoAlphaCurve()
-    if cfg.pendingSelf then
-        local key = unitKey("player")
-        if key then
-            if not cfg.lights[1].who then cfg.lights[1].who = key end
-            cfg.pendingSelf = nil
+    local level = alarmLevel(cfg)
+    if not alphaCurve or alphaFor ~= level then -- the step sits at the threshold: rebuilt when it changes
+        alphaCurve, alphaFor = ns.BuildManaGoAlphaCurve(level), level
+    end
+    local candidates = ns.GetManaGoCandidates()
+    if not preview and not settling and not candidates.unsure then
+        -- adopted auto bubbles of characters who left the group are forgotten; hand-picked ones stay saved (hidden)
+        for i = #cfg.lights, 1, -1 do
+            local light = cfg.lights[i]
+            if light.auto and light.who and not ns.ResolveManaGo(light.who, candidates) then table.remove(cfg.lights, i) end
         end
     end
-    view = ns.BuildManaGoView(cfg, ns.GetManaGoCandidates(), dismissed)
+    view = ns.BuildManaGoView(cfg, candidates, dismissed, preview or settling, preview)
     count = #view
     for i, entry in ipairs(view) do
         local f = pool[i] or newFrame()
         pool[i] = f
         applyEntry(f, entry)
+        f:Show() -- before updatePower: an alarm flash must start on a shown bubble
         updatePower(f)
-        f:Show()
     end
     for i = count + 1, #pool do pool[i]:Hide() end
     ns.UpdateManaGoHover()
 end
 
--- Combat over: refresh, and let every bubble that is readable and still red flash (and sound) once more.
+-- Combat over: refresh, and let every bubble that is readable and still low flash (and sound) once more.
 function ns.ManaGoCombatEnded()
     combatEnded = true
     pcall(ns.RefreshManaGo)
     combatEnded = false
+end
+
+-- Pull: refresh, and let every shown bubble that is readable and below the threshold flash (and sound) once. Bubbles
+-- hidden by the visibility setting are not in the view then, so they stay quiet; with "In combat" they appear right now.
+-- The same readable low bubbles also drive the spoken line and the warning text (ns.ManaGoPullAlert).
+function ns.ManaGoCombatStarted()
+    for i = #PULL, 1, -1 do PULL[i] = nil end
+    combatStarted = true
+    pcall(ns.RefreshManaGo)
+    combatStarted = false
+    if #PULL > 0 then pcall(ns.ManaGoPullAlert, PULL) end
+end
+
+-- Right after login or a loading screen group units can be briefly missing: for a few seconds nobody counts as "left".
+local graceId = 0
+function ns.StartManaGoGrace() -- also called by the smoke test, which cannot reach the driver frame
+    graceId = graceId + 1
+    local id = graceId
+    settling = true
+    C_Timer.After(3, function()
+        if id ~= graceId then return end
+        settling = false
+        pcall(ns.RefreshManaGo)
+    end)
 end
 
 driver = CreateFrame("Frame")
@@ -934,7 +1232,12 @@ driver:SetScript("OnEvent", function(self, event, unit)
     if event == "ADDON_LOADED" then
         if unit ~= ns.name then return end
         self:UnregisterEvent("ADDON_LOADED")
+        ns.StartManaGoGrace()
         ns.RefreshManaGo()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        ns.StartManaGoGrace()
+        ns.RefreshManaGo()
+        C_Timer.After(1, function() pcall(ns.RefreshManaGo) end) -- IsInInstance can be stale right after a loading screen
     elseif event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" then
         for i = 1, count do
             local f = pool[i]
@@ -942,6 +1245,8 @@ driver:SetScript("OnEvent", function(self, event, unit)
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         ns.ManaGoCombatEnded()
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        ns.ManaGoCombatStarted()
     else
         ns.RefreshManaGo()
     end

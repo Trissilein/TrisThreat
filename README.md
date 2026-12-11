@@ -4,7 +4,7 @@ TrisThreat for **WoW Forever** has three parts: a **threat bar** (a threat eleme
 
 ## Version
 
-Current stable version: **0.4.0**.
+Current stable version: **0.4.1**.
 
 WoW Forever compatibility (beta): interface **16001** (`TrisThreat_Camelot.toc`). Forever only: there is no Retail TOC, so Retail does not list the addon.
 

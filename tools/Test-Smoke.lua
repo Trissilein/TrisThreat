@@ -136,6 +136,7 @@ TrisThreatDB = ns.NormalizeDB({})
 do
     local createWidget = ns.CreateManaGoWidget
     local raid, party = false, false
+    local zoneKind = "party" -- what the mocked IsInInstance reports
     -- units[token] = { name, realm (nil = home realm), role, class }
     local units = { player = { "Self", nil, "DAMAGER", "MAGE" } }
     local power, protectedUnit = 0.75, nil
@@ -147,6 +148,7 @@ do
     end
     local restore = {
         mockGlobal("IsInRaid", function() return raid end),
+        mockGlobal("IsInInstance", function() return zoneKind ~= "none", zoneKind end),
         mockGlobal("IsInGroup", function() return raid or party end),
         mockGlobal("GetNumGroupMembers", function() return 5 end),
         mockGlobal("GetNumSubgroupMembers", function() return 2 end),
@@ -238,36 +240,72 @@ do
     check("ManaGo resolves Name-Realm to the group unit", #candidates == 3 and healer and healer.unit == "party1"
         and healer.role == "HEALER" and healer.class == "PRIEST" and ns.ResolveManaGo("Self-Home", candidates).unit == "player")
     units.party1, units.party2 = units.party2, units.party1
-    healer = ns.ResolveManaGo("Healer-OtherRealm", ns.GetManaGoCandidates())
+    local ordered = ns.GetManaGoCandidates()
+    healer = ns.ResolveManaGo("Healer-OtherRealm", ordered)
     check("ManaGo resolves the same name after the roster tokens moved", healer and healer.unit == "party2")
+    check("ManaGo candidates list healers first, then group order; the player has no special place",
+        #ordered == 3 and ordered[1].role == "HEALER" and ordered[1].unit == "party2"
+        and ordered[2].unit == "player" and ordered[3].unit == "party1")
+    local autoView = ns.BuildManaGoView({ auto = true, lights = {}, placeholder = { x = 0, y = 100, scale = 1, bar = "bottom", name = "top" } },
+        { { key = "H1-Home", role = "HEALER" }, { key = "T-Home", role = "TANK" }, { key = "H2-Home", role = "HEALER" } })
+    check("ManaGo auto bubbles keep the candidate order and skip non-healers", #autoView == 2
+        and autoView[1].light.who == "H1-Home" and autoView[2].light.who == "H2-Home" and autoView[1].virtual and autoView[2].virtual
+        and autoView[2].light.x > autoView[1].light.x)
     check("ManaGo does not resolve a name that left the group or an empty assignment",
         ns.ResolveManaGo("Gone-Home", candidates) == nil and ns.ResolveManaGo(nil, candidates) == nil)
     units.party1, units.party2 = units.party2, units.party1
 
-    -- Migration: the old shape is dropped, one start bubble points at the player.
+    -- Migration: the old shape is dropped; no bubble is bound to the player any more, saved lights stay.
     local old = { enabled = true, auto = false, dock = "left", hidden = { a = true }, manual = { player = true },
         widgets = { x = {} }, group = { x = 1, perLine = 4 }, thresholds = { 25, 75 }, colors = { { 1, 0, 0 } } }
     local migrated = ns.NormalizeManaGo(old)
     check("ManaGo migration drops hidden/manual/widgets/group/dock/thresholds/colors", migrated == old
         and old.hidden == nil and old.manual == nil and old.widgets == nil and old.group == nil and old.dock == nil
         and old.thresholds == nil and old.colors == nil)
-    check("ManaGo migration keeps enable/auto and adds one start bubble for the player",
-        old.enabled == true and old.auto == false and #old.lights == 1 and old.lights[1].who == "Self-Home"
-        and old.lights[1].scale == 1 and old.lights[1].bar == "bottom" and old.lights[1].name == "top")
+    check("ManaGo migration keeps enable/auto and adds no bubble for the player",
+        old.enabled == true and old.auto == false and #old.lights == 0 and old.pendingSelf == nil)
     local fresh = ns.NormalizeManaGo(nil)
-    check("ManaGo defaults: off, auto on, unlocked, one bubble", fresh.enabled == false and fresh.auto == true
-        and fresh.locked == false and #fresh.lights == 1)
+    check("ManaGo defaults: off, auto on, unlocked, no bubble, no pendingSelf", fresh.enabled == false and fresh.auto == true
+        and fresh.locked == false and #fresh.lights == 0 and fresh.pendingSelf == nil)
+    local ph = fresh.placeholder
+    check("ManaGo default placeholder: x 0, y 100, scale 1, bar bottom, name top, no character",
+        ph and ph.x == 0 and ph.y == 100 and ph.scale == 1 and ph.bar == "bottom" and ph.name == "top" and ph.who == nil)
+    local savedOld = ns.NormalizeManaGo({ pendingSelf = true, lights = { { who = "Self-Home", x = 10, y = 20, scale = 1.5, bar = "left", name = "right" } } })
+    check("ManaGo an old save with a self bubble keeps it as it is and drops pendingSelf", #savedOld.lights == 1
+        and savedOld.pendingSelf == nil and savedOld.lights[1].who == "Self-Home" and savedOld.lights[1].x == 10
+        and savedOld.lights[1].scale == 1.5 and savedOld.lights[1].bar == "left" and savedOld.lights[1].name == "right")
     local repaired = ns.NormalizeManaGo({ lights = { { who = "A-B", x = "bad", scale = 9, bar = "zzz", name = 5 }, "junk" } })
     local rl = repaired.lights[1]
     check("ManaGo repairs broken bubble fields and drops junk entries", #repaired.lights == 1 and rl.who == "A-B"
         and rl.x == 0 and rl.scale == 2 and rl.bar == "bottom" and rl.name == "top")
+    check("ManaGo repairs a broken placeholder and never lets it hold a character",
+        ns.NormalizeManaGo({ placeholder = { who = "X-Y", x = "bad", scale = 0 } }).placeholder.who == nil
+        and ns.NormalizeManaGo({ placeholder = "junk" }).placeholder.y == 100
+        and ns.NormalizeManaGo({ placeholder = { scale = 0 } }).placeholder.scale == 0.5)
     local again = ns.NormalizeManaGo(old)
-    check("ManaGo normalization is idempotent", again.lights == old.lights and #old.lights == 1)
+    check("ManaGo normalization is idempotent and keeps zero lights", again.lights == old.lights and #old.lights == 0
+        and again.placeholder == old.placeholder)
 
-    -- Controls: the x exists only from bubble 2 on, nothing editable while locked.
+    -- Empty view: the placeholder; auto healers instead of it, starting at its position.
+    local pv = ns.BuildManaGoView({ auto = false, lights = {}, placeholder = fresh.placeholder }, {}, nil, false, true)
+    check("ManaGo an empty view shows one placeholder at cfg.placeholder", #pv == 1 and pv[1].placeholder == true
+        and pv[1].light == fresh.placeholder and pv[1].index == 0 and pv[1].light.who == nil)
+    local withHealer = ns.BuildManaGoView({ auto = true, lights = {}, placeholder = { x = 40, y = 50, scale = 1, bar = "bottom", name = "top" } },
+        { { key = "H1-Home", role = "HEALER" } }, nil)
+    check("ManaGo auto healers replace the placeholder and start at its position", #withHealer == 1 and not withHealer[1].placeholder
+        and withHealer[1].light.x == 40 and withHealer[1].light.y == 50)
+    check("ManaGo a dismissed auto healer brings the placeholder back", ns.BuildManaGoView(
+        { auto = true, lights = {}, placeholder = fresh.placeholder }, { { key = "H1-Home", role = "HEALER" } }, { ["H1-Home"] = true }, false, true)[1].placeholder == true
+        and #ns.BuildManaGoView({ auto = false, lights = {}, placeholder = fresh.placeholder }, {}, nil) == 0)
+
+    -- Controls: x on every bubble except the only one shown, no x or plus on the placeholder, nothing editable while locked.
     local c1, c2 = ns.ManaGoControls(1, 3, false), ns.ManaGoControls(2, 3, false)
-    check("ManaGo x is hidden on bubble 1 and offered on bubble 2+", c1.close == false and c2.close == true
-        and ns.ManaGoControls(7, 9, false).close == true)
+    check("ManaGo x is offered on the first bubble too", c1.close == true and c2.close == true and ns.ManaGoControls(7, 9, false).close == true)
+    check("ManaGo x is hidden on the last bubble when nothing else shows",
+        ns.ManaGoControls(1, 1, false).close == false and ns.ManaGoControls(1, 1, false, 1).close == false
+        and ns.ManaGoControls(1, 1, false, 2).close == true and ns.ManaGoControls(2, 0, false, 2).close == true)
+    local pc = ns.ManaGoControls(0, 0, false, 1)
+    check("ManaGo placeholder has no x and no +, but resize and arrows", pc.close == false and pc.plus == false and pc.size and pc.dock)
     local locked = ns.ManaGoControls(2, 3, true)
     check("ManaGo lock removes plus, x, resize and arrows", not locked.plus and not locked.close and not locked.size
         and not locked.dock and locked.lock and c2.plus and c2.size and c2.dock and not c2.lock)
@@ -288,17 +326,44 @@ do
     party = false -- solo first
     power = 0
     ns.RefreshManaGo()
-    check("ManaGo shows the start bubble on the player", visible() == 1 and widgets[1].shown and widgets[1].name.text == "Self")
+    check("ManaGo the placeholder stays hidden while the settings are closed", visible() == 0 and #cfg.lights == 0)
+    _G.ns_previewOpen = true
+    ns.previewWanted = function() return _G.ns_previewOpen end
+    ns.RefreshManaGo()
+    check("ManaGo solo with no bubble shows only the placeholder (settings open)", visible() == 1 and #cfg.lights == 0
+        and widgets[1].name.text == "Select character" and widgets[1].close.shown == false and widgets[1].plus.shown == false
+        and widgets[1].grip.shown == true and widgets[1].bar.value == 0)
+    widgets[1].dockName.__script_OnClick(widgets[1].dockName)
+    check("ManaGo editing the placeholder changes it in place, no bubble is created", #cfg.lights == 0
+        and cfg.placeholder.name == "right" and visible() == 1)
+    cfg.placeholder.x, cfg.placeholder.y = 33, 44
+    local menuPicks
+    _G.MenuUtil = { CreateContextMenu = function(owner, generator)
+        menuPicks = {}
+        generator(owner, { CreateButton = function(_, label, fn) menuPicks[#menuPicks + 1] = fn end })
+    end }
+    widgets[1].nameButton.__script_OnClick(widgets[1].nameButton)
+    menuPicks[1]()
+    _G.MenuUtil = nil
+    _G.ns_previewOpen = false
+    ns.previewWanted = nil
+    check("ManaGo choosing a character on the placeholder makes it the first saved bubble at its position",
+        #cfg.lights == 1 and cfg.lights[1].who == "Self-Home" and cfg.lights[1].x == 33 and cfg.lights[1].y == 44
+        and cfg.lights[1].name == "right" and visible() == 1 and widgets[1].name.text == "Self")
+    cfg.lights[1].name = "top"
+    ns.RefreshManaGo()
     check("ManaGo lens is red at zero mana", widgets[1].bar.value == 0 and widgets[1].light.rgb[1] == stops[1][2]
         and widgets[1].light.rgb[2] == stops[1][3])
-    check("ManaGo bubble 1 offers no x", widgets[1].close.shown == false and widgets[1].plus.shown == true)
+    check("ManaGo the only bubble offers no x", widgets[1].close.shown == false and widgets[1].plus.shown == true)
+    widgets[1].close.__script_OnClick(widgets[1].close)
+    check("ManaGo a click on the hidden x of the only bubble removes nothing", #cfg.lights == 1)
 
     -- Auto: the healer who has no bubble gets a temporary one, with an x.
     raid, party = false, true
     power, protectedUnit = 0.75, nil
     ns.RefreshManaGo()
     check("ManaGo auto adds a temporary bubble for a healer", visible() == 2 and #cfg.lights == 1 and widgets[2].shown
-        and widgets[2].close.shown == true)
+        and widgets[2].close.shown == true and widgets[1].close.shown == true)
     local r75, g75 = ns.GetManaGoColor(75)
     check("ManaGo readable power colors the lens by the ramp", near(widgets[1].light.rgb[2], g75) and widgets[1].bar.value == 0.75)
     protectedUnit = "party1"
@@ -324,16 +389,80 @@ do
         and cfg.lights[3].x > cfg.lights[2].x and widgets[3].name.text == "Select character")
     widgets[3].close.__script_OnClick(widgets[3].close)
     check("ManaGo x removes bubble 3", #cfg.lights == 2 and visible() == shownBefore)
+    local first = cfg.lights[1]
     widgets[1].close.__script_OnClick(widgets[1].close)
-    check("ManaGo bubble 1 survives a click on a hidden x", #cfg.lights == 2)
+    check("ManaGo x removes the first saved bubble", #cfg.lights == 1 and cfg.lights[1].who == "Healer-OtherRealm" and visible() == 1)
+    check("ManaGo x is hidden on the last bubble when nothing else shows", widgets[1].close.shown == false)
+    table.insert(cfg.lights, 1, first)
+    ns.RefreshManaGo()
+    check("ManaGo both bubbles are back", #cfg.lights == 2 and visible() == 2 and widgets[1].close.shown == true)
 
     -- Absent character: grey, stays visible.
+    check("ManaGo an adopted auto bubble is flagged auto, the hand-picked one is not", cfg.lights[2].auto == true and cfg.lights[1].auto == nil)
     cfg.lights[2].who = "Gone-Home"
     cfg.auto = false
+    _G.ns_previewOpen = true
+    ns.previewWanted = function() return _G.ns_previewOpen end
     ns.RefreshManaGo()
-    check("ManaGo keeps a bubble of a character who is not in the group, grey", visible() == 2 and widgets[2].name.text == "Gone"
+    check("ManaGo settings open: a bubble of a character who is not in the group stays, grey, and is not deleted", visible() == 2
+        and #cfg.lights == 2 and widgets[2].name.text == "Gone"
         and widgets[2].bar.value == 0 and near(widgets[2].light.rgb[1], widgets[2].light.rgb[2] - 0.02))
-    cfg.lights[2].who = "Healer-OtherRealm"
+
+    -- Left the group, settings closed: the adopted auto bubble is deleted, the hand-picked one is hidden but kept.
+    _G.ns_previewOpen = false
+    ns.RefreshManaGo()
+    check("ManaGo an adopted auto bubble is deleted after its character left the group", #cfg.lights == 1
+        and cfg.lights[1].who == "Self-Home" and visible() == 1)
+    cfg.lights[2] = { who = "Back-Home", x = 5, y = 6, scale = 1, bar = "bottom", name = "top" } -- picked by hand
+    ns.RefreshManaGo()
+    check("ManaGo a hand-picked bubble of a character who is not in the group is hidden but kept", #cfg.lights == 2
+        and cfg.lights[2].who == "Back-Home" and visible() == 1)
+    units.party2 = { "Back", nil, "DAMAGER", "MAGE" }
+    local undoMembers = mockGlobal("GetNumSubgroupMembers", function() return 2 end)
+    ns.RefreshManaGo()
+    check("ManaGo the hand-picked bubble is shown again when its character returns", visible() == 2 and widgets[2].name.text == "Back")
+    units.party2 = { "Mage", nil, "DAMAGER", "MAGE" }
+    undoMembers()
+    check("ManaGo a bubble pointing at yourself is always resolvable", #cfg.lights == 2 and cfg.lights[1].who == "Self-Home")
+    cfg.lights[1].auto = true
+    ns.RefreshManaGo()
+    check("ManaGo an auto bubble of yourself is never deleted", #cfg.lights == 2 and cfg.lights[1].who == "Self-Home")
+    cfg.lights[1].auto = nil
+
+    -- Roster not ready: no deletion, no hiding.
+    cfg.lights[2].auto = true
+    local undoNum = mockGlobal("GetNumGroupMembers", function() return 0 end)
+    ns.RefreshManaGo()
+    check("ManaGo in a group with 0 counted members nothing is deleted or hidden", #cfg.lights == 2 and visible() == 2)
+    undoNum()
+    local pending
+    local realAfter = _G.C_Timer.After
+    _G.C_Timer.After = function(_, fn) pending = fn end
+    ns.StartManaGoGrace()
+    ns.RefreshManaGo()
+    check("ManaGo during the grace after entering the world nothing is deleted or hidden", #cfg.lights == 2 and visible() == 2 and pending ~= nil)
+    pending()
+    check("ManaGo after the grace the auto bubble of a missing character is deleted", #cfg.lights == 1 and visible() == 1)
+    _G.C_Timer.After = realAfter
+    units.party2 = nil
+    local undoMissing = mockGlobal("GetNumSubgroupMembers", function() return 2 end)
+    cfg.lights[2] = { who = "Late-Home", auto = true, x = 0, y = 0, scale = 1, bar = "bottom", name = "top" }
+    ns.RefreshManaGo()
+    check("ManaGo a counted group unit that is missing keeps every bubble", #cfg.lights == 2 and visible() == 2)
+    undoMissing()
+    units.party2 = { "Mage", nil, "DAMAGER", "MAGE" }
+
+    -- Secret names: the member cannot be read, so nobody counts as left.
+    cfg.lights[2].who = "Secretive-Home"
+    units.party2 = { SECRET, nil, "DAMAGER", "MAGE" }
+    ns.RefreshManaGo()
+    check("ManaGo an unreadable name never counts as left: no deletion, no hiding", #cfg.lights == 2 and visible() == 2)
+    units.party2 = { "Mage", nil, "DAMAGER", "MAGE" }
+    ns.RefreshManaGo() -- name readable again and not in the group: now it is gone
+    check("ManaGo with every name readable the missing auto bubble is deleted", #cfg.lights == 1)
+    cfg.lights[2] = { who = "Healer-OtherRealm", x = 0, y = 0, scale = 1, bar = "left", name = "right" }
+    check("ManaGo normalization drops a non-boolean auto flag", ns.NormalizeManaGo({ lights = { { who = "A-B", auto = "yes" } } }).lights[1].auto == nil)
+    ns.previewWanted = nil
     cfg.auto = true
 
     -- Lock: only the lock mark, no editing.
@@ -373,19 +502,19 @@ do
             check("ManaGo sound " .. ns.MANAGO_SOUNDS[i].key .. " has a numeric id", type(ns.MANAGO_SOUNDS[i].id) == "number")
         end
 
-        -- readable: green -> red flashes and plays once, red -> red does not repeat, leaving and re-entering red does
+        -- readable: dropping below 25 % flashes and plays once, staying low does not repeat, recovering and dropping again does
         cfg.warnSound = "raid"
         step(0.8)
         check("ManaGo green does not flash or sound", plays[1] == 0 and plays[2] == 0 and #sounds == 0)
         step(0.2)
-        check("ManaGo readable green -> red flashes each red bubble once", plays[1] == 1 and plays[2] == 1)
-        check("ManaGo readable green -> red plays the sound once, even for several bubbles", #sounds == 1 and sounds[1] == 8959)
+        check("ManaGo readable drop below 25 % flashes each low bubble once", plays[1] == 1 and plays[2] == 1)
+        check("ManaGo readable drop below 25 % plays the sound once, even for several bubbles", #sounds == 1 and sounds[1] == 8959)
         step(0.1)
         step(0.0)
-        check("ManaGo red -> red does not flash or sound again", plays[1] == 1 and plays[2] == 1 and #sounds == 1)
+        check("ManaGo staying low does not flash or sound again", plays[1] == 1 and plays[2] == 1 and #sounds == 1)
         step(0.8)
         step(0.2)
-        check("ManaGo leaving red and entering it again flashes and sounds again", plays[1] == 2 and #sounds == 2)
+        check("ManaGo recovering and dropping again flashes and sounds again", plays[1] == 2 and #sounds == 2)
         step(0.8, nil, 0.2)
         step(0.2, nil, 0.2)
         check("ManaGo the sound is debounced, the flash is not", plays[1] == 3 and #sounds == 2)
@@ -404,8 +533,8 @@ do
         check("ManaGo protected value never flashes, however often it updates", plays[2] == flashes)
         check("ManaGo readable bubble keeps its pulse off", widgets[1].pulse:GetAlpha() == 0)
         local step1 = ns.BuildManaGoAlphaCurve()
-        check("ManaGo alpha curve is a Step curve: 1 below 33 %, 0 from 33 %", step1 and step1.GetKind() == Enum.LuaCurveType.Step
-            and step1:Evaluate(0) == 1 and step1:Evaluate(0.32) == 1 and step1:Evaluate(0.33) == 0 and step1:Evaluate(1) == 0)
+        check("ManaGo alpha curve is a Step curve: 1 below 25 %, 0 from 25 %", step1 and step1.GetKind() == Enum.LuaCurveType.Step
+            and step1:Evaluate(0) == 1 and step1:Evaluate(0.24) == 1 and step1:Evaluate(0.25) == 0 and step1:Evaluate(0.33) == 0 and step1:Evaluate(1) == 0)
 
         -- combat end: still red and readable -> flash + sound again; not red or protected -> nothing
         step(0.1)
@@ -428,6 +557,72 @@ do
         ns.ManaGoCombatEnded()
         check("ManaGo combat end with a protected value does not flash that bubble", plays[2] == p3)
 
+        -- 25 % threshold: once on the drop, re-armed at 27 %
+        step(0.8)
+        local t1, ts1 = plays[1], #sounds
+        step(0.26)
+        step(0.25)
+        check("ManaGo 26 % and exactly 25 % do not trigger", plays[1] == t1 and #sounds == ts1)
+        step(0.30)
+        step(0.24)
+        check("ManaGo a drop from 30 % to 24 % triggers once", plays[1] == t1 + 1 and #sounds == ts1 + 1)
+        step(0.20)
+        step(0.10)
+        check("ManaGo 24 % to 20 % does not repeat", plays[1] == t1 + 1 and #sounds == ts1 + 1)
+        step(0.26)
+        step(0.24)
+        check("ManaGo coming back to 26 % does not re-arm", plays[1] == t1 + 1 and #sounds == ts1 + 1)
+        step(0.28)
+        step(0.24)
+        check("ManaGo recovery to 28 % re-arms: the next drop triggers", plays[1] == t1 + 2 and #sounds == ts1 + 2)
+
+        -- pull: every shown readable bubble below 25 % alarms once, one sound for several bubbles
+        step(0.20)
+        local c1, cs1, b1 = plays[1], #sounds, plays[2]
+        step(0.20)
+        check("ManaGo a plain refresh while low stays quiet", plays[1] == c1 and #sounds == cs1)
+        clock = clock + 10
+        ns.ManaGoCombatStarted()
+        check("ManaGo combat start with two readable 20 % bubbles flashes both and sounds once",
+            plays[1] == c1 + 1 and plays[2] == b1 + 1 and #sounds == cs1 + 1)
+        local c2 = plays[2]
+        step(0.20)
+        check("ManaGo the combat-start flag does not stick", plays[1] == c1 + 1 and plays[2] == c2 and #sounds == cs1 + 1)
+        step(0.30)
+        local c3, cs3 = plays[1], #sounds
+        clock = clock + 10
+        ns.ManaGoCombatStarted()
+        check("ManaGo combat start with a bubble above 25 % stays quiet", plays[1] == c3 and #sounds == cs3)
+        -- secret at combat start: no comparison, no flash. The mock throws on a compare, and ManaGoCombatStarted
+        -- swallows errors, so the proof that the update ran through is the pulse alpha coming from the curve.
+        step(0.8, "party1")
+        local c4 = plays[2]
+        power, protectedUnit = 0.1, "party1"
+        clock = clock + 10
+        ns.ManaGoCombatStarted()
+        check("ManaGo combat start with a secret value flashes nothing and raises no compare error",
+            plays[2] == c4 and widgets[2].pulse:GetAlpha() == 1)
+        -- visibility: hidden bubbles do not alarm; "In combat" shows them exactly at the pull and alarms then
+        step(0.20)
+        local undoVis = mockGlobal("InCombatLockdown", function() return false end)
+        cfg.visibility = "combat"
+        ns.RefreshManaGo()
+        local v1, vs1 = plays[1], #sounds
+        undoVis()
+        undoVis = mockGlobal("InCombatLockdown", function() return true end)
+        clock = clock + 10
+        ns.ManaGoCombatStarted()
+        check("ManaGo visibility In Combat: the bubbles appear at the pull and alarm then", visible() >= 1 and plays[1] == v1 + 1 and #sounds == vs1 + 1)
+        cfg.visibility = "idle"
+        ns.RefreshManaGo()
+        local v2, vs2 = plays[1], #sounds
+        clock = clock + 10
+        ns.ManaGoCombatStarted()
+        check("ManaGo visibility Out of Combat: no alarm at the pull while the bubbles are hidden", visible() == 0 and plays[1] == v2 and #sounds == vs2)
+        undoVis()
+        cfg.visibility = "always"
+        step(0.8)
+
         -- sound None stays silent (the flash still shows)
         cfg.warnSound = "none"
         step(0.8)
@@ -440,8 +635,230 @@ do
         check("ManaGo PlayManaGoSound ignores None and unknown keys", ns.PlayManaGoSound("none") == false
             and ns.PlayManaGoSound("nope") == false and #sounds == silent)
         check("ManaGo PlayManaGoSound plays a chosen entry", ns.PlayManaGoSound("alarm") and sounds[#sounds] == 12889)
-        check("ManaGo normalization keeps a valid sound and falls back to None", ns.NormalizeManaGo({ warnSound = "ping" }).warnSound == "ping"
+        check("ManaGo normalization keeps a valid sound and falls back to None", ns.NormalizeManaGo({ warnSound = "kit:MAP_PING" }).warnSound == "kit:MAP_PING"
             and ns.NormalizeManaGo({ warnSound = "boom" }).warnSound == "none" and ns.NormalizeManaGo(nil).warnSound == "none")
+
+        -- ---- sound keys, shared media, threshold, pull announcement ----
+        local files, libFiles = {}, { Alpha = "Interface\\AddOns\\Pack\\alpha.ogg", Beta = 567890 }
+        local undoFile = mockGlobal("PlaySoundFile", function(file, channel) files[#files + 1] = { file, channel } end)
+        local undoLib = mockGlobal("LibStub", nil)
+        local lsm = {
+            List = function(_, kind) assert(kind == "sound"); return { "Alpha", "Beta", "None" } end,
+            Fetch = function(_, kind, name) assert(kind == "sound"); return libFiles[name] end,
+        }
+        local function withLib()
+            _G.LibStub = function(name, silent)
+                if name == "LibSharedMedia-3.0" then return lsm end
+                if not silent then error("no such library") end
+            end
+        end
+
+        local keys, ids, listOK = {}, {}, true
+        for i = 2, #ns.MANAGO_SOUNDS do
+            local e = ns.MANAGO_SOUNDS[i]
+            listOK = listOK and e.key:find("^kit:%u[%u%d_]+$") ~= nil and not keys[e.key] and not ids[e.id] and type(e.label) == "string"
+            keys[e.key], ids[e.id] = true, true
+        end
+        check("ManaGo built-in sounds: None plus 18 with unique kit: keys and unique ids", listOK and #ns.MANAGO_SOUNDS == 19)
+        check("ManaGo old sound keys migrate: raid, alarm, ready, ping; none stays",
+            ns.NormalizeManaGo({ warnSound = "raid" }).warnSound == "kit:RAID_WARNING"
+            and ns.NormalizeManaGo({ warnSound = "alarm" }).warnSound == "kit:ALARM_CLOCK_WARNING_3"
+            and ns.NormalizeManaGo({ warnSound = "ready" }).warnSound == "kit:READY_CHECK"
+            and ns.NormalizeManaGo({ warnSound = "ping" }).warnSound == "kit:MAP_PING"
+            and ns.NormalizeManaGo({ warnSound = "none" }).warnSound == "none")
+        check("ManaGo new keys stay; unknown keys fall to None; a shared key is kept even without the library",
+            ns.NormalizeManaGo({ warnSound = "kit:TELL_MESSAGE" }).warnSound == "kit:TELL_MESSAGE"
+            and ns.NormalizeManaGo({ warnSound = "kit:NOPE" }).warnSound == "none"
+            and ns.NormalizeManaGo({ warnSound = "lsm:Some Sound" }).warnSound == "lsm:Some Sound"
+            and ns.NormalizeManaGo({ warnSound = "lsm:" }).warnSound == "none" and ns.NormalizeManaGo({ warnSound = 5 }).warnSound == "none")
+        local s0, f0 = #sounds, #files
+        check("ManaGo an old sound key still plays", ns.PlayManaGoSound("ready") and sounds[#sounds] == 8960 and #sounds == s0 + 1)
+        s0 = #sounds
+
+        -- LibSharedMedia absent: only the built-ins, nothing errors
+        check("ManaGo without LibSharedMedia: no shared sounds, a shared key plays nothing and raises nothing",
+            #ns.GetManaGoSharedSounds() == 0 and ns.ResolveManaGoSound("lsm:Alpha") == nil
+            and ns.PlayManaGoSound("lsm:Alpha") == false and #sounds == s0 and #files == f0)
+
+        -- LibSharedMedia present (mock): list, play through PlaySoundFile with the channel
+        withLib()
+        local shared = ns.GetManaGoSharedSounds()
+        check("ManaGo shared sounds list the library's names, its own None left out", #shared == 2 and shared[1] == "Alpha" and shared[2] == "Beta")
+        cfg.warnChannel = "SFX"
+        check("ManaGo a shared sound plays through PlaySoundFile on the chosen channel", ns.PlayManaGoSound("lsm:Alpha") and #files == f0 + 1
+            and files[#files][1] == libFiles.Alpha and files[#files][2] == "SFX" and #sounds == s0)
+        check("ManaGo a shared sound that is a FileDataID plays too", ns.PlayManaGoSound("lsm:Beta") and files[#files][1] == 567890)
+        cfg.warnChannel = "Master"
+        cfg.warnSound = "lsm:Alpha"
+        step(0.8)
+        f0 = #files
+        local pl0 = plays[1]
+        step(0.2)
+        check("ManaGo the low-mana alarm plays a shared sound once", #files == f0 + 1 and #sounds == s0 and plays[1] == pl0 + 1)
+
+        -- a shared sound that vanished: reads as None, silent, no error, the key waits for the library
+        libFiles.Alpha = nil
+        f0 = #files
+        check("ManaGo a vanished shared sound resolves to nothing and plays nothing", ns.ResolveManaGoSound("lsm:Alpha") == nil
+            and ns.PlayManaGoSound("lsm:Alpha") == false and #files == f0)
+        step(0.8)
+        pl0 = plays[1]
+        step(0.2)
+        check("ManaGo the alarm with a vanished shared sound still flashes but stays silent", plays[1] == pl0 + 1 and #files == f0 and #sounds == s0)
+        check("ManaGo the saved shared key survives until the library is back", cfg.warnSound == "lsm:Alpha")
+        libFiles.Alpha = "Interface\\AddOns\\Pack\\alpha.ogg"
+        check("ManaGo the shared sound plays again when it is registered again", ns.PlayManaGoSound("lsm:Alpha") and #files == f0 + 1)
+        _G.LibStub = nil
+        check("ManaGo the library going away leaves no shared sounds and no error", #ns.GetManaGoSharedSounds() == 0
+            and ns.ResolveManaGoSound("lsm:Alpha") == nil)
+        withLib()
+        local goodFetch = lsm.Fetch
+        lsm.Fetch = function() error("broken library") end
+        check("ManaGo a failing library call resolves to nothing without an error", ns.ResolveManaGoSound("lsm:Alpha") == nil and ns.PlayManaGoSound("lsm:Alpha") == false)
+        lsm.Fetch = goodFetch
+        undoLib()
+
+        -- threshold: setting, clamp, effect on the trigger, curve rebuild
+        local function level(value) return ns.NormalizeManaGo({ alarmBelow = value }).alarmBelow end
+        check("ManaGo threshold: default 25, steps of 5, clamped to 5..60, junk falls back to 25",
+            level(nil) == 25 and level(40) == 40 and level(3) == 5 and level(99) == 60 and level(27) == 25 and level(28) == 30
+            and level("x") == 25 and level(SECRET) == 25 and level(0 / 0) == 25 and level(5) == 5 and level(60) == 60)
+        cfg.warnSound, cfg.alarmBelow = "kit:RAID_WARNING", 40
+        step(0.8)
+        local h1, hs1 = plays[1], #sounds
+        step(0.41)
+        check("ManaGo threshold 40 %: 41 % does not trigger", plays[1] == h1 and #sounds == hs1)
+        step(0.39)
+        check("ManaGo threshold 40 %: a drop to 39 % triggers once, with sound", plays[1] == h1 + 1 and #sounds == hs1 + 1)
+        step(0.41)
+        step(0.35)
+        check("ManaGo threshold 40 %: 41 % is below the re-arm point (42 %), the next drop is quiet", plays[1] == h1 + 1)
+        step(0.42)
+        step(0.35)
+        check("ManaGo threshold 40 %: back at 42 % re-arms, the next drop triggers", plays[1] == h1 + 2 and #sounds == hs1 + 2)
+        step(0.35, "party1")
+        check("ManaGo the pulse curve follows the threshold: 35 % protected pulses at 40 %", widgets[2].pulse:GetAlpha() == 1)
+        step(0.45, "party1")
+        check("ManaGo the pulse curve at 40 %: 45 % protected does not pulse", widgets[2].pulse:GetAlpha() == 0)
+        cfg.alarmBelow = 25
+        step(0.35, "party1")
+        check("ManaGo lowering the threshold rebuilds the pulse curve: 35 % no longer pulses", widgets[2].pulse:GetAlpha() == 0)
+        local c40, c25 = ns.BuildManaGoAlphaCurve(40), ns.BuildManaGoAlphaCurve()
+        check("ManaGo the alpha curve is built at the given percent, default the saved one",
+            c40:Evaluate(0.39) == 1 and c40:Evaluate(0.4) == 0 and c25:Evaluate(0.24) == 1 and c25:Evaluate(0.25) == 0)
+        step(0.8)
+
+        -- pull announcement: spoken line and warning text, readable bubbles below the threshold only
+        local spoken = {}
+        local voices = { { voiceID = 1, name = "Microsoft David - English (United States)" }, { voiceID = 2, name = "Microsoft Mark - English (United States)" } }
+        local undoVoice = mockGlobal("C_VoiceChat", { SpeakText = function(...) spoken[#spoken + 1] = { ... } end, GetTtsVoices = function() return voices end })
+        local undoName = mockGlobal("UnitName", function() return "Self" end)
+        ns.ShowManaGoWarning({})
+        local fr = ns.MANAGO_WARNING.frame
+        fr.Show = function(self) self.shown = true end
+        fr.Hide = function(self) self.shown = false end
+        fr.text.SetText = function(self, value) self.value = value end
+        fr.shown = false
+        local function pull() clock = clock + 10; ns.ManaGoCombatStarted() end
+        cfg.warnSound, cfg.alarmBelow, cfg.pullText, cfg.speakPull = "none", 25, true, false
+        step(0.2)
+        local first = widgets[1].name.text
+        pull()
+        check("ManaGo pull with speech off (the default): nothing is spoken, the warning text shows", #spoken == 0 and fr.shown == true)
+        check("ManaGo the warning text is the red line with the class-colored name",
+            fr.text.value:find("^HEALER LOW ON MANA: |cff%x%x%x%x%x%x") ~= nil and fr.text.value:find(first .. "|r", 1, true) ~= nil)
+        cfg.speakPull = true
+        pull()
+        check("ManaGo pull with speech on: one spoken line for several low bubbles, Mark voice, normal rate, full volume",
+            #spoken == 1 and spoken[1][1] == 2 and spoken[1][2] == first .. " is low on mana" and spoken[1][3] == 0
+            and spoken[1][4] == 100 and spoken[1][5] == false)
+        fr.shown = false
+        step(0.8)
+        step(0.2)
+        step(0.1)
+        check("ManaGo a plain drop speaks nothing and shows no text (pull only)", #spoken == 1 and fr.shown == false)
+        step(0.8)
+        pull()
+        check("ManaGo pull while every bubble is above the threshold: quiet", #spoken == 1 and fr.shown == false)
+        cfg.alarmBelow = 40
+        step(0.35)
+        pull()
+        check("ManaGo pull follows the threshold: 35 % speaks at 40 %", #spoken == 2 and fr.shown == true)
+        cfg.alarmBelow = 25
+        step(0.35)
+        fr.shown = false
+        pull()
+        check("ManaGo pull follows the threshold: 35 % is quiet at 25 %", #spoken == 2 and fr.shown == false)
+        cfg.pullText = false
+        step(0.2)
+        pull()
+        check("ManaGo pull with the text off: spoken, no text", #spoken == 3 and fr.shown == false)
+        cfg.pullText, cfg.speakPull = true, false
+        local undoSecret = mockGlobal("UnitPowerPercent", function(_, _, _, curve)
+            if curve then return curve:Evaluate(power) end
+            return SECRET
+        end)
+        step(0.1)
+        cfg.speakPull = true
+        pull()
+        check("ManaGo pull with only protected values: no speech, no text, no compare error (the curve still ran)",
+            #spoken == 3 and fr.shown == false and widgets[1].pulse:GetAlpha() == 1)
+        undoSecret()
+        step(0.8)
+        check("ManaGo speech skips an unreadable name", ns.SpeakManaGo(SECRET) and spoken[#spoken][2] == "A healer is low on mana"
+            and ns.SpeakManaGo(nil) and spoken[#spoken][2] == "A healer is low on mana")
+        ns.ShowManaGoWarning({ { name = SECRET } })
+        check("ManaGo the warning text skips an unreadable name", fr.text.value == "HEALER LOW ON MANA")
+        local undoColors = mockGlobal("RAID_CLASS_COLORS", { MAGE = { r = 0.25, g = 0.78, b = 0.92 } })
+        ns.ShowManaGoWarning({ { name = "Bob", class = "MAGE" }, { name = "Al" }, { name = "Cy" }, { name = "Di" } })
+        check("ManaGo the warning text lists up to three names, class-colored", fr.text.value
+            == "HEALER LOW ON MANA: |cff40c7ebBob|r, |cffffffffAl|r, |cffffffffCy|r")
+        undoColors()
+        local tick = fr.__script_OnUpdate
+        tick(fr, 1)
+        check("ManaGo the warning text holds, fades, then hides itself", fr.shown and fr:GetAlpha() == 1)
+        tick(fr, 1.5)
+        check("ManaGo the warning text fades out after about 2 s", fr.shown and near(fr:GetAlpha(), 1 - (2.5 - 2.2) / 0.8))
+        tick(fr, 1)
+        check("ManaGo the warning text hides after about 3 s and stops updating", fr.shown == false and fr.__script_OnUpdate == nil)
+        check("ManaGo test buttons: speech and text show the player", ns.TestManaGoSpeech() and spoken[#spoken][2] == "Self is low on mana"
+            and (ns.TestManaGoWarning() or fr.shown) and fr.text.value:find("Self", 1, true) ~= nil)
+        -- voice choice, as in WoWraVox
+        local undoLocale = mockGlobal("GetLocale", function() return "deDE" end)
+        local systemVoice = 4
+        local undoTTS = mockGlobal("C_TTSSettings", { GetVoiceOptionID = function() return systemVoice end })
+        Enum.TtsVoiceType = { Standard = 0 }
+        voices = { { voiceID = 1, name = "Microsoft David - English (United States)" }, { voiceID = 3, name = "Microsoft Hedda - German (Germany)" },
+            { voiceID = 4, name = "Microsoft Katja - German (Germany)" } }
+        ns.SpeakManaGo("Bob")
+        check("ManaGo voice: the system voice when it fits the game language", spoken[#spoken][1] == 4)
+        systemVoice = 1
+        ns.SpeakManaGo("Bob")
+        check("ManaGo voice: otherwise the first voice that fits the game language", spoken[#spoken][1] == 3)
+        undoLocale()
+        undoLocale = mockGlobal("GetLocale", function() return "frFR" end)
+        ns.SpeakManaGo("Bob")
+        check("ManaGo voice: no fitting voice falls back to the system voice", spoken[#spoken][1] == 1)
+        undoTTS()
+        voices = {}
+        ns.SpeakManaGo("Bob")
+        check("ManaGo voice: no voices at all uses voice 0", spoken[#spoken][1] == 0)
+        Enum.TtsVoiceType = nil
+        undoLocale()
+        local nSpoken = #spoken
+        C_VoiceChat.SpeakText = function() error("boom") end
+        check("ManaGo a failing SpeakText returns false without an error", ns.SpeakManaGo("Bob") == false)
+        undoVoice()
+        undoVoice = mockGlobal("C_VoiceChat", nil)
+        cfg.speakPull = true
+        step(0.2)
+        pull()
+        check("ManaGo without C_VoiceChat speech returns false and a pull raises no error", ns.SpeakManaGo("Bob") == false and #spoken == nSpoken and fr.shown == true)
+        undoVoice()
+        undoName()
+        undoFile()
+        cfg.speakPull, cfg.pullText, cfg.alarmBelow, cfg.warnSound = false, true, 25, "none"
+        step(0.8)
 
         step(0.75)
         cfg.warnSound = "none"
@@ -523,10 +940,27 @@ do
     widgets[1].nameButton.__script_OnClick(widgets[1].nameButton)
     check("ManaGo falls back to stepping through members without MenuUtil", cfg.lights[1].who == "Self-Home")
 
-    -- Drag hidden mid-way: OnDragStop never comes, so the flag must reset.
+    -- Lock also locks the position: no drag while locked, the character pick stays allowed.
     local drag = widgets[1]
-    local stops2 = 0
+    local starts, stops2 = 0, 0
+    drag.StartMoving = function() starts = starts + 1 end
     drag.StopMovingOrSizing = function() stops2 = stops2 + 1 end
+    cfg.locked = true
+    ns.RefreshManaGo()
+    drag.__script_OnDragStart(drag)
+    check("ManaGo a drag is refused while locked", starts == 0)
+    local whoBefore = cfg.lights[1].who
+    widgets[1].nameButton.__script_OnClick(widgets[1].nameButton, "LeftButton")
+    check("ManaGo picking the character still works while locked", cfg.lights[1].who ~= whoBefore and cfg.locked == true)
+    cfg.locked = false
+    ns.RefreshManaGo()
+    drag.__script_OnDragStart(drag)
+    check("ManaGo a drag starts when unlocked", starts == 1)
+    drag.__script_OnHide(drag) -- releases the drag flag (OnDragStop never comes in the harness)
+    stops2 = 0
+    ns.RefreshManaGo()
+
+    -- Drag hidden mid-way: OnDragStop never comes, so the flag must reset.
     check("ManaGo widget resets a drag when it gets hidden", drag.__script_OnHide ~= nil)
     drag.__script_OnDragStart(drag)
     local shownDuringDrag = visible()
@@ -557,32 +991,63 @@ do
     check("ManaGo Out of Combat shows the bubbles out of combat", visible() >= 1)
     undoVis()
     cfg.visibility = "always"
+
+    -- Zone: default dungeons and raids only; "everywhere" and the open settings window lift it.
+    check("ManaGo zone defaults to instance", ns.NormalizeManaGo(nil).zone == "instance" and ns.NormalizeManaGo({ zone = "x" }).zone == "instance"
+        and ns.NormalizeManaGo({ zone = "everywhere" }).zone == "everywhere" and ns.NormalizeManaGo({ enabled = true }).zone == "instance")
+    zoneKind = "none"
+    ns.RefreshManaGo()
+    check("ManaGo zone instance: hidden in the open world", visible() == 0)
+    zoneKind = "party"; ns.RefreshManaGo()
+    check("ManaGo zone instance: shown in a dungeon", visible() >= 1)
+    zoneKind = "raid"; ns.RefreshManaGo()
+    check("ManaGo zone instance: shown in a raid", visible() >= 1)
+    zoneKind = "pvp"; ns.RefreshManaGo()
+    check("ManaGo zone instance: hidden in a battleground", visible() == 0)
+    zoneKind = "none"
+    cfg.zone = "everywhere"; ns.RefreshManaGo()
+    check("ManaGo zone everywhere: shown in the open world", visible() >= 1)
+    cfg.zone = "instance"; ns.RefreshManaGo()
+    check("ManaGo zone instance: hidden again", visible() == 0)
+    _G.ns_previewOpen = true
+    ns.previewWanted = function() return _G.ns_previewOpen end
+    ns.RefreshManaGo()
+    check("ManaGo settings open bypass the zone", visible() >= 1)
+    _G.ns_previewOpen = false
+    ns.previewWanted = nil
+    zoneKind = "party"
     cfg.enabled = false
     ns.RefreshManaGo()
     ns.CreateManaGoWidget = createWidget
 
-    -- Options: Enable, Auto, Lock, Reset, nothing else.
-    local createFrame, byCaption, boxes = _G.CreateFrame, {}, {}
+    -- Options: checkboxes, buttons, sliders, the visibility and channel dropdowns, the scrolling sound menu.
+    local createFrame, byCaption, boxes, buttons, sliders = _G.CreateFrame, {}, {}, {}, {}
     local undoFrames = mockGlobal("CreateFrame", function(kind, ...)
         local frame = createFrame(kind, ...)
         frame.kind = kind
-        frame.SetText = function(self, caption) byCaption[caption] = self end
+        frame.SetText = function(self, caption) byCaption[caption] = self; self.caption = caption end
         frame.SetChecked = function(self, value) self.checked = value end
         frame.GetChecked = function() return true end
         if kind == "CheckButton" then boxes[#boxes + 1] = frame end
+        if kind == "Button" then buttons[#buttons + 1] = frame end
+        if kind == "Slider" then sliders[#sliders + 1] = frame end
         return frame
     end)
     cfg = TrisThreatDB.manaGo
     cfg.lights[1].x = 55
-    local picks, played = {}, {}
+    cfg.placeholder.x = 77
+    local picks, played, files = {}, {}, {}
     local undoMenu = mockGlobal("UIDropDownMenu_AddButton", function(info) picks[#picks + 1] = info end)
     local undoPlay = mockGlobal("PlaySound", function(id) played[#played + 1] = id end)
+    local undoFile = mockGlobal("PlaySoundFile", function(file, channel) files[#files + 1] = { file, channel } end)
     local refreshOptions = ns.BuildManaGoOptions(Stub())
     undoMenu()
-    check("ManaGo options hold the three checkboxes and the reset button", #boxes == 3 and byCaption["Reset ManaGo"] ~= nil)
-    check("ManaGo options offer Always, In Combat and Out of Combat, then None plus the sounds, then the five channels", #picks == 3 + #ns.MANAGO_SOUNDS + #ns.MANAGO_CHANNELS
-        and picks[1].text == "Always" and picks[2].text == "In Combat" and picks[3].text == "Out of Combat"
-        and picks[4].text == "None" and picks[3 + #ns.MANAGO_SOUNDS + 1].text == "Master" and #ns.MANAGO_CHANNELS == 5)
+    check("ManaGo options hold four checkboxes (no Enable: that is the header toggle), five buttons (Reset, sound, Play, two Test) and two sliders",
+        #boxes == 4 and #buttons == 5 and #sliders == 2 and byCaption["Reset ManaGo"] ~= nil and byCaption["Play"] ~= nil)
+    check("ManaGo options rows fit the taller box", ns.ManaGoOptionsHeight >= 316)
+    check("ManaGo options offer Always, In Combat and Out of Combat, then the five channels (the sound has its own menu)",
+        #picks == 5 + #ns.MANAGO_CHANNELS and picks[1].text == "Always" and picks[2].text == "In Combat" and picks[3].text == "Out of Combat"
+        and picks[6].text == "Master" and #ns.MANAGO_CHANNELS == 5)
     picks[2].func()
     check("ManaGo options In Combat stores the visibility", cfg.visibility == "combat")
     picks[1].func()
@@ -590,19 +1055,115 @@ do
     picks[3].func()
     check("ManaGo options Out of Combat stores the visibility", cfg.visibility == "idle")
     picks[1].func()
-    table.remove(picks, 1); table.remove(picks, 1); table.remove(picks, 1)
-    picks[3].func()
-    check("ManaGo options choosing a sound stores it and plays it once", cfg.warnSound == ns.MANAGO_SOUNDS[3].key
-        and #played == 1 and played[1] == ns.MANAGO_SOUNDS[3].id)
-    picks[1].func()
-    check("ManaGo options choosing None stores it and stays silent", cfg.warnSound == "none" and #played == 1)
+    check("ManaGo options offer Dungeons and raids / Everywhere", picks[4].text == "Dungeons and raids" and picks[5].text == "Everywhere")
+    picks[5].func()
+    check("ManaGo options Everywhere stores the zone", cfg.zone == "everywhere")
+    picks[4].func()
+    check("ManaGo options Dungeons and raids stores the zone", cfg.zone == "instance")
+    -- sound menu: scrolls, grouped Built-in / SharedMedia, picking stores the key and previews it
+    local soundButton, playButton = buttons[2], byCaption["Play"]
+    local menu
+    local undoMenuUtil = mockGlobal("MenuUtil", { CreateContextMenu = function(owner, generator)
+        menu = { owner = owner, items = {} }
+        function menu.SetScrollMode(_, extent) menu.scroll = extent end
+        function menu.CreateTitle(_, title) menu.items[#menu.items + 1] = { title = title } end
+        function menu.CreateRadio(_, label, isSelected, set) menu.items[#menu.items + 1] = { text = label, selected = isSelected, set = set } end
+        generator(owner, menu)
+    end })
+    cfg.warnSound = "none"
+    refreshOptions()
+    check("ManaGo options the sound button shows None by default", soundButton.caption == "None")
+    soundButton.__script_OnClick(soundButton)
+    check("ManaGo options sound menu: scrolling, Built-in title, None and the sounds, no SharedMedia group without the library",
+        menu.owner == soundButton and type(menu.scroll) == "number" and menu.scroll > 0 and menu.items[1].title == "Built-in"
+        and #menu.items == 1 + #ns.MANAGO_SOUNDS and menu.items[2].text == "None" and menu.items[3].text == "Raid warning")
+    menu.items[3].set()
+    check("ManaGo options choosing a sound stores its key, plays it once and shows it", cfg.warnSound == "kit:RAID_WARNING"
+        and #played == 1 and played[1] == 8959 and soundButton.caption == "Raid warning"
+        and menu.items[3].selected() == true and menu.items[2].selected() == false)
+    menu.items[2].set()
+    check("ManaGo options choosing None stores it and stays silent", cfg.warnSound == "none" and #played == 1 and soundButton.caption == "None")
+    cfg.warnSound = "kit:MAP_PING"
+    playButton.__script_OnClick(playButton)
+    check("ManaGo options Play plays the current choice", #played == 2 and played[2] == 3175)
+    local undoLib = mockGlobal("LibStub", function(name)
+        if name ~= "LibSharedMedia-3.0" then return nil end
+        return { List = function() return { "Alpha", "Beta" } end, Fetch = function(_, _, key) return key == "Alpha" and "alpha.ogg" or nil end }
+    end)
+    soundButton.__script_OnClick(soundButton)
+    local n = #menu.items
+    check("ManaGo options sound menu adds a SharedMedia group with the library's sounds", n == 1 + #ns.MANAGO_SOUNDS + 1 + 2
+        and menu.items[n - 2].title == "SharedMedia" and menu.items[n - 1].text == "Alpha" and menu.items[n].text == "Beta")
+    menu.items[n - 1].set()
+    check("ManaGo options a shared sound stores its lsm: key, plays through PlaySoundFile and shows its name",
+        cfg.warnSound == "lsm:Alpha" and #files == 1 and files[1][1] == "alpha.ogg" and files[1][2] == "Master" and #played == 2
+        and soundButton.caption == "Alpha" and menu.items[n - 1].selected() == true)
+    undoLib()
+    refreshOptions()
+    check("ManaGo options a vanished shared sound reads as None, plays nothing and keeps its key",
+        soundButton.caption == "None" and cfg.warnSound == "lsm:Alpha" and ns.PlayManaGoSound(cfg.warnSound) == false and #files == 1)
+    -- no modern menu: the old dropdown with the same entries; with neither nothing breaks
+    undoMenuUtil()
+    local infos, toggled = {}, 0
+    local undoAdd = mockGlobal("UIDropDownMenu_AddButton", function(info) infos[#infos + 1] = info end)
+    local undoToggle = mockGlobal("ToggleDropDownMenu", function() toggled = toggled + 1 end)
+    soundButton.__script_OnClick(soundButton)
+    check("ManaGo options without MenuUtil: the old dropdown lists the same entries", toggled == 1 and #infos == 1 + #ns.MANAGO_SOUNDS
+        and infos[1].isTitle == true and infos[2].text == "None" and infos[3].text == "Raid warning")
+    infos[3].func()
+    check("ManaGo options the old dropdown picks a sound too", cfg.warnSound == "kit:RAID_WARNING" and played[#played] == 8959)
+    undoToggle()
+    undoAdd()
+    check("ManaGo options without any menu API the sound button does nothing and raises nothing", pcall(soundButton.__script_OnClick, soundButton))
+    cfg.warnSound = "none"
     undoPlay()
-    boxes[3].__script_OnClick(boxes[3])
+    undoFile()
+
+    -- sliders: volume and threshold round to their steps and store; showing a value does not write it back
+    sliders[1].__script_OnValueChanged(sliders[1], 47)
+    check("ManaGo options the volume slider rounds to steps of 5 and stores", cfg.warnVolume == 45)
+    cfg.warnVolume = 100
+    sliders[2].__script_OnValueChanged(sliders[2], 42)
+    check("ManaGo options the threshold slider rounds to steps of 5 and stores", cfg.alarmBelow == 40)
+    sliders[2].__script_OnValueChanged(sliders[2], 3)
+    check("ManaGo options the threshold slider stops at 5 %", cfg.alarmBelow == 5)
+    sliders[2].__script_OnValueChanged(sliders[2], 99)
+    check("ManaGo options the threshold slider stops at 60 %", cfg.alarmBelow == 60)
+    cfg.alarmBelow = 30
+    sliders[2].SetValue = function(self, value) self.__script_OnValueChanged(self, value + 7) end -- the game fires OnValueChanged from SetValue
+    refreshOptions()
+    check("ManaGo options showing the threshold does not write it back", cfg.alarmBelow == 30)
+    cfg.alarmBelow = 25
+
+    -- checkboxes (Auto, Lock, Speak, Text) and the Test buttons
+    boxes[2].__script_OnClick(boxes[2])
     check("ManaGo options Lock toggles the lock", cfg.locked == true)
+    boxes[1].GetChecked = function() return false end
     boxes[1].__script_OnClick(boxes[1])
-    check("ManaGo options Enable toggles the feature", cfg.enabled == true)
+    check("ManaGo options the auto healers checkbox stores auto", cfg.auto == false)
+    boxes[1].GetChecked = function() return true end
+    boxes[1].__script_OnClick(boxes[1])
+    check("ManaGo options the auto healers checkbox switches back on", cfg.auto == true)
+    boxes[3].__script_OnClick(boxes[3])
+    check("ManaGo options the speech checkbox stores speakPull", cfg.speakPull == true)
+    boxes[4].GetChecked = function() return false end
+    boxes[4].__script_OnClick(boxes[4])
+    check("ManaGo options the warning text checkbox stores pullText", cfg.pullText == false)
+    boxes[4].GetChecked = function() return true end
+    boxes[4].__script_OnClick(boxes[4])
+    check("ManaGo options the warning text checkbox switches back on", cfg.pullText == true)
+    cfg.speakPull = false
+    local spoken = {}
+    local undoVoice = mockGlobal("C_VoiceChat", { SpeakText = function(...) spoken[#spoken + 1] = { ... } end, GetTtsVoices = function() return {} end })
+    buttons[4].__script_OnClick(buttons[4])
+    check("ManaGo options the speech Test button speaks whatever the checkbox says", #spoken == 1)
+    undoVoice()
+    ns.MANAGO_WARNING.age = 99
+    buttons[5].__script_OnClick(buttons[5])
+    check("ManaGo options the text Test button shows the warning whatever the checkbox says", ns.MANAGO_WARNING.age == 0)
     byCaption["Reset ManaGo"].__script_OnClick(byCaption["Reset ManaGo"])
-    check("ManaGo options Reset restores the single start bubble", #cfg.lights == 1 and cfg.lights[1].x == 0 and cfg.lights[1].who == "Self-Home")
+    check("ManaGo options Reset restores the defaults: no bubble, placeholder at the default position",
+        #cfg.lights == 0 and cfg.pendingSelf == nil and cfg.placeholder.x == 0 and cfg.placeholder.y == 100 and cfg.placeholder.who == nil)
     refreshOptions()
     undoFrames()
     cfg.enabled, cfg.locked = false, false
@@ -816,10 +1377,190 @@ local menuInfos, shownTexts = {}, {}
 _G.UIDropDownMenu_AddButton = function(info) menuInfos[#menuInfos + 1] = info end
 _G.UIDropDownMenu_SetText = function(_, text) shownTexts[#shownTexts + 1] = text end
 returns.SetShown = function(self, shown) rawset(self, "__shown", shown) end
-TrisThreatDB.openSection = "role" -- saved by an older version
+-- Record every frame the options window builds, with the text of its label, so the Threat list section can be driven.
+local built = {}
+local plainCreateFrame, plainCreateFontString = _G.CreateFrame, returns.CreateFontString
+_G.CreateFrame = function(_, _, _, template)
+    local f = Stub()
+    rawset(f, "__template", template)
+    f.SetText = function(self, text) rawset(self, "__text", text) end
+    f.SetChecked = function(self, value) rawset(self, "__checked", value) end
+    built[#built + 1] = f
+    return f
+end
+returns.CreateFontString = function()
+    local fs = Stub()
+    fs.SetText = function(self, text) rawset(self, "__text", text) end
+    fs.SetTextColor = function(self, r, g, b) rawset(self, "__rgb", { r, g, b }) end
+    return fs
+end
+TrisThreatDB.openSection = "manaGo" -- saved by an older version: no longer used
 ns.ToggleOptions()
+_G.CreateFrame, returns.CreateFontString = plainCreateFrame, plainCreateFontString
 check("options window builds and opens", calls.Show ~= nil)
-check("old saved section 'role' opens Threat Bar", TrisThreatDB.openSection == "threatBar")
+check("a saved openSection is ignored: Threat Bar opens, the old key is dropped", ns.OpenSection() == "threatBar"
+    and TrisThreatDB.openSection == nil)
+
+-- Section header toggles: Threat Bar, Threat list and ManaGo each switch on and off from their header.
+do
+    local frameOptions = built[1]
+    local function secOf(key)
+        for _, sec in ipairs(ns.optionSections) do if sec.key == key then return sec end end
+        error("no section " .. key)
+    end
+    local function titleColorOf(sec) return rawget(sec.titleText, "__rgb") end
+    local function clickToggle(sec, checked)
+        sec.toggle.GetChecked = function() return checked end
+        rawget(sec.toggle, "__script_OnClick")(sec.toggle)
+    end
+    local db = TrisThreatDB
+    local features = {
+        { key = "threatBar", get = function() return db.enabled end, set = function(v) db.enabled = v end },
+        { key = "threatList", get = function() return db.threatList.enabled end, set = function(v) db.threatList.enabled = v end },
+        { key = "manaGo", get = function() return db.manaGo.enabled end, set = function(v) db.manaGo.enabled = v end },
+    }
+    for _, f in ipairs(features) do
+        local sec = secOf(f.key)
+        check("header toggle exists for " .. f.key, sec.toggle ~= nil and rawget(sec.toggle, "__script_OnClick") ~= nil and sec.titleText ~= nil)
+    end
+    check("General has no header toggle", secOf("general").toggle == nil)
+
+    -- Old duplicates are gone: no checkbox is labelled with them any more.
+    local function labelled(text)
+        for _, f in ipairs(built) do
+            local l = rawget(f, "__template") == "UICheckButtonTemplate" and (f.label or f.title)
+            if l and rawget(l, "__text") == text then return true end
+        end
+        return false
+    end
+    check("no 'Show threat bar', 'Show threat list' or 'Enable ManaGo' checkbox in the sections",
+        not labelled("Show threat bar") and not labelled("Show threat list") and not labelled("Enable ManaGo"))
+
+    -- Clicking a toggle writes its key, calls the refreshes, greys the title and leaves the open section alone.
+    local refreshed = { list = 0, mana = 0, layout = 0 }
+    local realList, realMana, realLayout = ns.RefreshThreatList, ns.RefreshManaGo, ns.ApplyLayout
+    ns.RefreshThreatList = function(...) refreshed.list = refreshed.list + 1; return realList(...) end
+    ns.RefreshManaGo = function(...) refreshed.mana = refreshed.mana + 1; return realMana(...) end
+    ns.ApplyLayout = function(...) refreshed.layout = refreshed.layout + 1; return realLayout(...) end
+    ns.RefreshOptions()
+    check("window starts with Threat Bar expanded and the preview wanted", ns.OpenSection() == "threatBar" and ns.nameplatePreviewWanted())
+    local original = {}
+    for _, f in ipairs(features) do original[f.key] = f.get() end
+    for _, f in ipairs(features) do
+        local sec = secOf(f.key)
+        f.set(true)
+        ns.RefreshOptions()
+        check(f.key .. " toggle shows on from outside", rawget(sec.toggle, "__checked") == true and titleColorOf(sec)[1] == 1)
+        f.set(false)
+        ns.RefreshOptions()
+        check(f.key .. " toggle shows off from outside, title greyed", rawget(sec.toggle, "__checked") == false and titleColorOf(sec)[1] == 0.5)
+        local before = { list = refreshed.list, mana = refreshed.mana, layout = refreshed.layout }
+        clickToggle(sec, true)
+        check(f.key .. " toggle writes on", f.get() == true)
+        check(f.key .. " toggle on: refreshed and title back", titleColorOf(sec)[1] == 1 and rawget(sec.toggle, "__checked") == true)
+        if f.key == "threatBar" then check("Threat Bar toggle re-applies the layout", refreshed.layout > before.layout) end
+        if f.key == "threatList" then check("Threat list toggle refreshes the list", refreshed.list > before.list) end
+        if f.key == "manaGo" then check("ManaGo toggle refreshes ManaGo", refreshed.mana > before.mana) end
+        check(f.key .. " toggle does not change the open section", ns.OpenSection() == "threatBar" and ns.nameplatePreviewWanted())
+        clickToggle(sec, false)
+        check(f.key .. " toggle writes off", f.get() == false and titleColorOf(sec)[1] == 0.5)
+        check(f.key .. " toggle off keeps the preview and the open section", ns.OpenSection() == "threatBar" and ns.nameplatePreviewWanted()
+            and ns.ShowPreview() ~= nil)
+    end
+    ns.RefreshThreatList, ns.RefreshManaGo, ns.ApplyLayout = realList, realMana, realLayout
+
+    -- A header click still opens and closes; opening another section closes Threat Bar (and the preview with it).
+    local headerList, headerMana = secOf("threatList").header, secOf("manaGo").header
+    rawget(headerList, "__script_OnClick")(headerList)
+    check("clicking the Threat list header opens it and closes Threat Bar", ns.OpenSection() == "threatList" and not ns.nameplatePreviewWanted())
+    rawget(headerList, "__script_OnClick")(headerList)
+    check("clicking it again collapses everything", ns.OpenSection() == false)
+    rawget(headerMana, "__script_OnClick")(headerMana)
+    check("clicking the ManaGo header opens ManaGo", ns.OpenSection() == "manaGo")
+    clickToggle(secOf("manaGo"), true)
+    check("the ManaGo toggle leaves ManaGo open", ns.OpenSection() == "manaGo" and db.manaGo.enabled == true)
+    clickToggle(secOf("manaGo"), false)
+    -- Opening the window again starts on Threat Bar, whatever was open before.
+    rawget(frameOptions, "__script_OnShow")()
+    check("reopening the window starts with Threat Bar expanded", ns.OpenSection() == "threatBar" and ns.nameplatePreviewWanted()
+        and secOf("threatBar").shown == secOf("threatBar").height and secOf("manaGo").shown == 0 and secOf("threatList").shown == 0)
+    check("the open section is not saved", TrisThreatDB.openSection == nil)
+    for _, f in ipairs(features) do f.set(original[f.key]) end
+    ns.RefreshOptions()
+end
+
+-- Threat list section of the main window: where, mode, visibility, lock, test mode, appearance button.
+do
+    local tl = TrisThreatDB.threatList
+    local function widget(template, text) -- the last one built with that label (the Threat list section comes last)
+        for i = #built, 1, -1 do
+            local f = built[i]
+            local l = rawget(f, "__template") == template and (f.label or f.title)
+            if l and rawget(l, "__text") == text then return f end
+            if template == "UIPanelButtonTemplate" and rawget(f, "__template") == template and rawget(f, "__text") == text then return f end
+        end
+        error("no " .. template .. " " .. text)
+    end
+    local function chooseLast(text)
+        for i = #menuInfos, 1, -1 do
+            if menuInfos[i].text == text then menuInfos[i].func(); return true end
+        end
+        error("no menu entry " .. text)
+    end
+    local function click(box, checked)
+        box.GetChecked = function() return checked end
+        rawget(box, "__script_OnClick")(box)
+    end
+    local lock, test = widget("UICheckButtonTemplate", "Lock position"), widget("UICheckButtonTemplate", "Test mode")
+    local showIn, mode, visibility = widget("UIDropDownMenuTemplate", "Show in"), widget("UIDropDownMenuTemplate", "Mode"),
+        widget("UIDropDownMenuTemplate", "Visibility")
+    local appearance = widget("UIPanelButtonTemplate", "Appearance…")
+    check("Threat list section: Show in, Mode, Visibility, Lock position, Test mode, Appearance...",
+        lock and test and showIn and mode and visibility and appearance and tl.zone == "everywhere")
+    chooseLast("Groups only")
+    check("Show in > Groups only writes threatList.zone", tl.zone == "group")
+    chooseLast("Dungeons and raids")
+    check("Show in > Dungeons and raids", tl.zone == "instance")
+    chooseLast("Everywhere")
+    check("Show in > Everywhere", tl.zone == "everywhere")
+    chooseLast("In Combat")
+    check("Visibility > In Combat writes threatList.visibility", tl.visibility == "combat")
+    chooseLast("Hidden")
+    check("Visibility > Hidden", tl.visibility == "hidden")
+    chooseLast("Always")
+    check("Visibility > Always", tl.visibility == "always")
+    chooseLast("Interactive")
+    check("Mode > Interactive writes threatList.mode", tl.mode == "interactive")
+    chooseLast("Sorted")
+    check("Mode > Sorted", tl.mode == "sorted")
+    click(lock, true)
+    check("Lock position writes threatList.locked", tl.locked == true)
+    click(lock, false)
+    check("Lock position off again", tl.locked == false)
+    click(test, true)
+    check("Test mode starts the demo list", ns.ThreatListTesting() == true)
+    click(test, false)
+    check("Test mode off again", ns.ThreatListTesting() == false)
+    -- In combat the mode cannot change and the test mode cannot start.
+    local setEnabled = function(self, value) rawset(self, "__enabled", value) end
+    test.SetEnabled = setEnabled
+    _G.InCombatLockdown = function() return true end
+    ns.RefreshOptions()
+    check("in combat: the Mode dropdown and the Test mode checkbox are disabled", rawget(mode, "__ddEnabled") == false
+        and rawget(test, "__enabled") == false)
+    chooseLast("Interactive")
+    check("in combat: choosing a mode changes nothing", tl.mode == "sorted")
+    click(test, true)
+    check("in combat: test mode does not start", ns.ThreatListTesting() == false)
+    _G.InCombatLockdown = function() return false end
+    ns.RefreshOptions()
+    check("out of combat: both are enabled again", rawget(mode, "__ddEnabled") == true and rawget(test, "__enabled") == true)
+    rawget(appearance, "__script_OnClick")(appearance)
+    check("Appearance... opens the list's options dialog", ns.threatListOptions ~= nil and ns.threatListOptions.controls.style ~= nil
+        and ns.threatListOptions.controls.mode == nil)
+    tl.enabled = false
+    ns.RefreshThreatList()
+end
 
 do
     local function choose(text)
@@ -876,14 +1617,6 @@ do
         check("Color reads text=" .. tostring(case[1]) .. " background=" .. tostring(case[2]) .. " as " .. case[3], ns.ColorChoice(db) == case[3])
     end
     choose("Number")
-
-    -- openSection migration.
-    for _, old in ipairs({ "look", "role", "glow", "general" }) do
-        check("openSection " .. old .. " becomes threatBar", ns.MigrateOpenSection(old) == "threatBar")
-    end
-    check("openSection keeps the other values", ns.MigrateOpenSection("manaGo") == "manaGo"
-        and ns.MigrateOpenSection("threatList") == "threatList" and ns.MigrateOpenSection("threatBar") == "threatBar"
-        and ns.MigrateOpenSection(false) == false and ns.MigrateOpenSection(nil) == nil)
 
     -- Off-tank preview checkbox: tanks only.
     local off = ns.offTankCheck

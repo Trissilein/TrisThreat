@@ -16,11 +16,13 @@ local STYLES = { default = { header = 32 }, bordered = { header = 32, border = t
 local NUMBERS = { compact = true, complete = true }
 local VISIBILITY = { always = true, combat = true, hidden = true }
 local MODES = { sorted = true, interactive = true }
+local ZONES = { everywhere = true, group = true, instance = true }
+local INSTANCE_KINDS = { party = true, raid = true, scenario = true }
 local POINTS = { TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true, RIGHT = true,
     BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true }
 local INTERACTIVE_EVENTS = { "UNIT_TARGET", "PLAYER_FOCUS_CHANGED" }
 local EVENTS = { "PLAYER_TARGET_CHANGED", "UNIT_THREAT_LIST_UPDATE", "UNIT_THREAT_SITUATION_UPDATE", "GROUP_ROSTER_UPDATE",
-    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
+    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }
 
 local function number(value, fallback, low, high)
     if secret(value) or type(value) ~= "number" or value ~= value then return fallback end
@@ -64,6 +66,7 @@ function ns.NormalizeThreatList(cfg)
     cfg.numbers = choice(cfg.numbers, NUMBERS, "compact")
     cfg.visibility = choice(cfg.visibility, VISIBILITY, "always")
     cfg.mode = choice(cfg.mode, MODES, "sorted")
+    cfg.zone = choice(cfg.zone, ZONES, "everywhere")
     cfg.specIcon = cfg.specIcon == true
     cfg.classColor = cfg.classColor ~= false
     cfg.point = POINTS[cfg.point] and cfg.point or "CENTER"
@@ -72,9 +75,18 @@ function ns.NormalizeThreatList(cfg)
     return cfg
 end
 
--- Visibility setting; the window is always shown while it is being tested, adjusted or moved.
-function ns.ThreatListVisible(mode, inCombat, forced)
+-- "Show in" setting: everywhere, only while grouped (a raid counts), or only inside a dungeon, raid or scenario.
+function ns.ThreatListInZone(zone, grouped, instanceKind)
+    if zone == "group" then return grouped == true end
+    if zone == "instance" then return INSTANCE_KINDS[instanceKind] == true end
+    return true
+end
+
+-- Visibility setting and zone (inZone == false hides); the window is always shown while it is being tested, adjusted
+-- or moved.
+function ns.ThreatListVisible(mode, inCombat, forced, inZone)
     if forced then return true end
+    if inZone == false then return false end
     if mode == "hidden" then return false end
     if mode == "combat" then return inCombat == true end
     return true
@@ -190,6 +202,7 @@ local testMode = false
 local renderedEntries, renderedReadable
 local render
 local nextUpdate, lastClass = 0, nil
+local zoneOK = true -- "Show in" met (or bypassed) at the last update; keeps the state driver off outside the zone
 
 local function config() return TrisThreatDB and TrisThreatDB.threatList end
 
@@ -221,7 +234,8 @@ local function setHost(show, forced)
         return
     end
     local interactive = c.mode == "interactive"
-    local useDriver = interactive and c.visibility == "combat" and not forced and type(RegisterStateDriver) == "function"
+    local useDriver = interactive and c.visibility == "combat" and not forced and zoneOK
+        and type(RegisterStateDriver) == "function"
     if useDriver then
         if not hostDriven then
             hostDriven = true
@@ -589,6 +603,17 @@ local function mobUnit(interactive)
     return "target", true
 end
 
+-- IsInGroup is true in a raid as well. IsInInstance can be stale right after a loading screen (see the timer below).
+local function inZone(zone)
+    if zone == "everywhere" then return true end
+    local kind
+    if zone == "instance" then
+        local ok, _, value = pcall(IsInInstance)
+        if ok and not secret(value) then kind = value end
+    end
+    return ns.ThreatListInZone(zone, get(IsInGroup) == true, kind)
+end
+
 function ns.UpdateThreatList()
     local c = config()
     if not (frame and c) then return end
@@ -598,7 +623,8 @@ function ns.UpdateThreatList()
     local settingsOpen = c.enabled and ns.previewWanted and ns.previewWanted()
     local forced = testMode or adjusting or settingsOpen or frame.resizing or frame.moving
     if interactive then ensureHost() end
-    local visible = ns.ThreatListVisible(c.visibility, inCombat(), forced)
+    zoneOK = forced or inZone(c.zone)
+    local visible = ns.ThreatListVisible(c.visibility, inCombat(), forced, zoneOK)
     -- "In Combat" with interactive rows: bind them out of combat even though nothing is shown yet (the state driver
     -- shows the container when combat starts); that is the frozen state.
     local prepare = interactive and host ~= nil and not frozen and c.visibility == "combat"
@@ -651,9 +677,8 @@ local function text(globalName, key)
 end
 
 local DIALOG_W, LABEL_W, CONTROL_W, STEP = 380, 100, 225, 34
+-- Mode, visibility, lock and test mode live in the main settings window (Options.lua, Threat list section).
 local SETTINGS = {
-    { key = "mode", menu = true, name = { nil, "Mode" }, options = {
-        { "sorted", nil, "Sorted" }, { "interactive", nil, "Interactive" } } },
     { key = "style", menu = true, name = { DM .. "STYLE", "Style" }, options = {
         { "default", DM .. "STYLE_DEFAULT", "Default" }, { "bordered", DM .. "STYLE_BORDERED", "Bordered" },
         { "thin", DM .. "STYLE_THIN", "Thin" } } },
@@ -666,15 +691,13 @@ local SETTINGS = {
     { key = "transparency", percent = true, name = { DM .. "TRANSPARENCY", "Transparency" } },
     { key = "background", percent = true, name = { DM .. "BACKGROUND", "Background" } },
     { key = "textPct", percent = true, step = 10, name = { DM .. "TEXT_SIZE", "Text Size" } },
-    { key = "visibility", menu = true, name = { DM .. "VISIBILITY", "Visibility" }, options = {
-        { "always", DM .. "VISIBILITY_ALWAYS", "Always" }, { "combat", DM .. "VISIBILITY_IN_COMBAT", "In Combat" },
-        { "hidden", DM .. "VISIBILITY_HIDDEN", "Hidden" } } },
 }
-local SNAPSHOT = { "mode", "style", "numbers", "width", "height", "barHeight", "padding", "transparency", "background", "textPct",
-    "visibility", "specIcon", "classColor", "point", "x", "y" }
+local SNAPSHOT = { "style", "numbers", "width", "height", "barHeight", "padding", "transparency", "background", "textPct",
+    "specIcon", "classColor", "point", "x", "y" }
 local snapshot, syncing
 
--- Every dialog change lands here: save, then one refresh applies it to the live list (demo rows included).
+-- Every change lands here (dialog, and the mode dropdown of the main window): save, then one refresh applies it to the
+-- live list (demo rows included).
 local function change(key, value)
     local c = config()
     if syncing or not c or c[key] == value then return end
@@ -769,6 +792,15 @@ local function makeMenu(row, def, label)
     return ctl
 end
 
+ns.ChangeThreatList = change
+
+-- The test mode of the main window: demo rows, never started in combat (it ends when combat starts).
+function ns.ThreatListTesting() return testMode end
+function ns.SetThreatListTest(on)
+    testMode = on == true and not lockdown()
+    ns.RefreshThreatList()
+end
+
 local function makeCheck(parent, caption, x, y, onClick)
     local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     check:SetSize(28, 28)
@@ -785,20 +817,15 @@ syncControls = function()
     if not popup then return end
     local c = config()
     syncing = true
-    popup.test:SetChecked(testMode)
-    popup.test:SetEnabled(not (InCombatLockdown and InCombatLockdown()))
-    popup.lock:SetChecked(c.locked)
     popup.spec:SetChecked(c.specIcon)
     popup.classColor:SetChecked(c.classColor)
     for _, def in ipairs(SETTINGS) do popup.controls[def.key].sync(c[def.key]) end
-    local modeMenu = popup.controls.mode.widget
-    if modeMenu and modeMenu.SetEnabled then modeMenu:SetEnabled(not lockdown()) end
     syncing = false
 end
 
 local function buildPopup()
     popup = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
-    popup:SetSize(DIALOG_W, 590)
+    popup:SetSize(DIALOG_W, 488)
     popup:SetClampedToScreen(true)
     popup:SetFrameStrata("DIALOG")
     popup:EnableMouse(true)
@@ -833,15 +860,6 @@ local function buildPopup()
     popup.classColor = makeCheck(popup, text(DM .. "SHOW_CLASS_COLOR", "Show Class Color"), 190, y, function(self)
         change("classColor", not not self:GetChecked())
     end)
-    y = y - STEP
-    popup.test = makeCheck(popup, L["Test mode"], 20, y, function(self)
-        testMode = self:GetChecked() and not (InCombatLockdown and InCombatLockdown()) or false
-        ns.RefreshThreatList()
-    end)
-    popup.lock = makeCheck(popup, L["Lock position"], 190, y, function(self)
-        config().locked = not not self:GetChecked()
-        ns.RefreshThreatList()
-    end)
     y = y - STEP - 8
     popup.revert = CreateFrame("Button", nil, popup, "UIPanelButtonTemplate")
     popup.revert:SetSize(220, 28)
@@ -849,9 +867,7 @@ local function buildPopup()
     popup.revert:SetText(text("HUD_EDIT_MODE_REVERT_CHANGES", "Revert Changes"))
     popup.revert:SetScript("OnClick", function()
         local c = config()
-        for key, value in pairs(snapshot or {}) do
-            if not (key == "mode" and lockdown()) then c[key] = value end
-        end
+        for key, value in pairs(snapshot or {}) do c[key] = value end
         ns.RefreshThreatList()
     end)
     popup.reset = CreateFrame("Button", nil, popup, "UIPanelButtonTemplate")
@@ -890,12 +906,13 @@ function ns.RefreshThreatList()
     if not TrisThreatDB then return end
     local c = ns.NormalizeThreatList(TrisThreatDB.threatList)
     TrisThreatDB.threatList = c
-    if not (c.enabled or testMode or (popup and popup:IsShown())) then
+    -- The open settings window keeps the events too, so its mode dropdown and test checkbox follow combat.
+    if not (c.enabled or testMode or (popup and popup:IsShown()) or (ns.previewWanted and ns.previewWanted())) then
         driver:UnregisterAllEvents()
         driver:SetScript("OnUpdate", nil)
         if frame then frame:Hide() end
         if host then
-            setHost(false)
+            setHost(false, true) -- forced: no state driver, or the rows would still appear in combat
             -- Turned off in combat: the rows can only be hidden after it (alpha 0 until then).
             if lockdown() then pcall(driver.RegisterEvent, driver, "PLAYER_REGEN_ENABLED") end
         end
@@ -945,7 +962,12 @@ driver:SetScript("OnEvent", function(self, event)
     if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
         if event == "PLAYER_REGEN_DISABLED" then testMode = false end
         ns.RefreshThreatList()
+        if ns.SyncThreatListSection then ns.SyncThreatListSection() end -- test checkbox, mode dropdown
         return
+    end
+    if event == "PLAYER_ENTERING_WORLD" and C_Timer and C_Timer.After then
+        -- IsInInstance can be stale right after a loading screen: look again.
+        C_Timer.After(1, function() pcall(ns.UpdateThreatList) end)
     end
     self:SetScript("OnUpdate", onUpdate)
 end)

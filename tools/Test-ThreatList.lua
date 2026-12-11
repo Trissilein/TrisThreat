@@ -156,6 +156,9 @@ _G.MinimalSliderWithSteppersMixin = { Label = { Right = 5 }, Event = { OnValueCh
 _G.CreateMinimalSliderFormatter = function(_, fn) return fn end
 _G.IsInRaid = function() return world.raid end
 _G.IsInGroup = function() return world.raid or world.party end
+_G.IsInInstance = function() return world.instance ~= nil, world.instance end
+local timers = {}
+_G.C_Timer = { After = function(seconds, fn) timers[#timers + 1] = { seconds = seconds, fn = fn } end }
 _G.GetNumGroupMembers = function() return world.count end
 _G.GetNumSubgroupMembers = function() return world.count end
 _G.UnitExists = function(unit) if unit == "target" then return world.target end return world.units[unit] ~= nil end
@@ -181,6 +184,7 @@ check("threat list is off by default with room for 5 rows", cfg.enabled == false
 check("defaults of the new settings", cfg.style == "default" and cfg.numbers == "compact" and cfg.barHeight == 25
     and cfg.padding == 4 and cfg.transparency == 100 and cfg.background == 100 and cfg.textPct == 100
     and cfg.visibility == "always" and cfg.specIcon == false and cfg.classColor == true and cfg.textSize == nil)
+check("zone defaults to everywhere", cfg.zone == "everywhere")
 local clamped = ns.NormalizeThreatList({ rows = 50, scale = 9, point = "nowhere", x = SECRET })
 check("legacy rows and scale migrate once to bounded dimensions", clamped.rows == nil and clamped.scale == nil
     and clamped.width == 480 and clamped.height == 400 and clamped.textPct == 150
@@ -206,6 +210,10 @@ check("maximums: width 600, height 400, bar 40, padding 10, transparency 100, ba
 check("mode: sorted by default, interactive kept, unknown or secret fall back", cfg.mode == "sorted"
     and ns.NormalizeThreatList({ mode = "interactive" }).mode == "interactive"
     and ns.NormalizeThreatList({ mode = "x" }).mode == "sorted" and ns.NormalizeThreatList({ mode = SECRET }).mode == "sorted")
+check("zone: everywhere, group and instance are kept, unknown or secret fall back to everywhere",
+    ns.NormalizeThreatList({ zone = "group" }).zone == "group" and ns.NormalizeThreatList({ zone = "instance" }).zone == "instance"
+    and ns.NormalizeThreatList({ zone = "everywhere" }).zone == "everywhere" and ns.NormalizeThreatList({ zone = "raid" }).zone == "everywhere"
+    and ns.NormalizeThreatList({ zone = 3 }).zone == "everywhere" and ns.NormalizeThreatList({ zone = SECRET }).zone == "everywhere")
 check("valid enums are kept", high.style == "thin" and high.numbers == "complete" and high.visibility == "hidden"
     and high.specIcon == true and high.classColor == true)
 local odd = ns.NormalizeThreatList({ textPct = 84, barHeight = 20.6, style = SECRET, padding = SECRET, background = "5" })
@@ -220,6 +228,18 @@ check("visibility in combat: only in combat", not ns.ThreatListVisible("combat",
 check("visibility hidden: never", not ns.ThreatListVisible("hidden", true, false) and not ns.ThreatListVisible("hidden", false, false))
 check("test, dialog or dragging override every mode", ns.ThreatListVisible("hidden", false, true)
     and ns.ThreatListVisible("combat", false, true))
+
+-- Zone logic ("Show in"): everywhere, groups (a raid counts), dungeons and raids (party, raid, scenario)
+check("zone everywhere: always", ns.ThreatListInZone("everywhere", false, nil) and ns.ThreatListInZone("everywhere", true, "party"))
+check("zone group: only while grouped", ns.ThreatListInZone("group", true, nil) and not ns.ThreatListInZone("group", false, "party"))
+check("zone instance: party, raid and scenario only", ns.ThreatListInZone("instance", false, "party")
+    and ns.ThreatListInZone("instance", false, "raid") and ns.ThreatListInZone("instance", false, "scenario")
+    and not ns.ThreatListInZone("instance", true, "none") and not ns.ThreatListInZone("instance", true, "pvp")
+    and not ns.ThreatListInZone("instance", true, nil))
+check("outside the zone: hidden in every visibility mode unless forced", not ns.ThreatListVisible("always", true, false, false)
+    and not ns.ThreatListVisible("combat", true, false, false) and ns.ThreatListVisible("always", false, false, true)
+    and ns.ThreatListVisible("always", false, false, nil) and ns.ThreatListVisible("hidden", false, true, false)
+    and not ns.ThreatListVisible("hidden", false, false, true))
 
 -- Numbers formatting (readable values; the game rounds secret ones)
 check("compact: whole percent", ns.FormatThreatValue(87.4, false) == "87%" and ns.FormatThreatValue(87.5, false) == "88%"
@@ -377,14 +397,18 @@ check("main settings opens the list menu without a target when the list is off",
     and not cfg.enabled)
 TrisThreatDB.debugLog = true
 ns.Log.Clear("safe")
-menu.test:SetChecked(true)
-menu.test._OnClick(menu.test)
+ns.SetThreatListTest(true)
 check("test mode uses labeled sample rows without a target", list.title._text == "Threat list demo"
     and row(1).name._text == "Ironward" and #ns.Log.Lines("safe") == 0)
 local ctl = menu.controls
-check("dialog has Blizzard's ten settings plus the checkboxes and buttons", ctl.mode and ctl.style and ctl.numbers and ctl.width
+check("dialog keeps the look settings plus spec icon, class color and the buttons", ctl.style and ctl.numbers and ctl.width
     and ctl.height and ctl.barHeight and ctl.padding and ctl.transparency and ctl.background and ctl.textPct
-    and ctl.visibility and menu.spec and menu.classColor and menu.test and menu.lock and menu.revert and menu.reset)
+    and menu.spec and menu.classColor and menu.revert and menu.reset)
+check("dialog no longer has mode, visibility, lock position and test mode (main window)", ctl.mode == nil
+    and ctl.visibility == nil and menu.lock == nil and menu.test == nil and menu._height == 488)
+local rowsOfDialog = 0
+for _ in pairs(ctl) do rowsOfDialog = rowsOfDialog + 1 end
+check("dialog rows: style, numbers and the six sliders plus text size", rowsOfDialog == 9, rowsOfDialog)
 check("sliders use the client's stepper template: range, steps and a formatted value",
     ctl.width.widget._init[2] == 200 and ctl.width.widget._init[3] == 600 and ctl.width.widget._init[4] == 400
     and ctl.textPct.widget._init[4] == 10 and ctl.textPct.widget._init[5][5](80) == "80%"
@@ -432,24 +456,27 @@ local radios, root = {}, nil
 root = { CreateRadio = function(_, label, isSelected, setSelected, value)
     radios[#radios + 1] = { label = label, isSelected = isSelected, setSelected = setSelected, value = value }
 end }
-ctl.visibility.widget._menu(nil, root)
+ctl.style.widget._menu(nil, root)
 check("dropdown menu: one radio per option, selection read from and written to the settings", #radios == 3
-    and radios[1].label == "Always" and radios[2].label == "In Combat" and radios[3].label == "Hidden"
-    and radios[1].isSelected("always") and radios[1].isSelected(radios[1].value) and not radios[2].isSelected(radios[2].value))
+    and radios[1].label == "Default" and radios[2].label == "Bordered" and radios[3].label == "Thin"
+    and radios[1].isSelected("default") and radios[1].isSelected(radios[1].value) and not radios[2].isSelected(radios[2].value))
 radios[2].setSelected(radios[2].value)
-check("choosing a radio saves the option", cfg.visibility == "combat")
-radios = {}
-ctl.mode.widget._menu(nil, root)
-check("mode dropdown: Sorted and Interactive", #radios == 2 and radios[1].label == "Sorted"
-    and radios[2].label == "Interactive" and radios[1].isSelected("sorted") and not radios[2].isSelected(radios[2].value))
--- Visibility through the dialog; the open dialog and test mode keep the list visible so changes can be seen.
-ctl.visibility.change("hidden")
+check("choosing a radio saves the option", cfg.style == "bordered")
+cfg.style = "default"
+-- Visibility is set in the main window; the open dialog and test mode keep the list visible so changes can be seen.
+cfg.visibility = "hidden"
+ns.RefreshThreatList()
 check("visibility hidden: open dialog still shows the list", list._shown and cfg.visibility == "hidden")
--- Revert Changes: back to what the dialog opened with
+-- Revert Changes: back to what the dialog opened with; mode, visibility and lock are not part of it
+cfg.zone, cfg.locked = "group", true
 ctl.width.change(333)
 ctl.style.change("thin")
 menu.revert._OnClick(menu.revert)
-check("revert changes restores the values from opening", cfg.visibility == "always" and cfg.width == 240
+check("revert changes leaves visibility, lock and zone alone", cfg.visibility == "hidden" and cfg.zone == "group"
+    and cfg.locked == true)
+cfg.visibility, cfg.zone, cfg.locked = "always", "everywhere", false
+ns.RefreshThreatList()
+check("revert changes restores the values from opening", cfg.width == 240
     and cfg.style == "default" and cfg.textPct == 100 and cfg.numbers == "compact" and cfg.barHeight == 25
     and cfg.classColor == true and cfg.specIcon == false)
 -- Reset to default position keeps all other settings
@@ -462,13 +489,21 @@ ctl.style.change("default")
 ctl.textPct.change(150)
 check("larger text raises text height for the demo rows", row(1).name._textHeight == 21)
 ctl.textPct.change(100)
+local synced = 0
+ns.SyncThreatListSection = function() synced = synced + 1 end
 world.combat = true
 driver._OnEvent(driver, "PLAYER_REGEN_DISABLED")
-check("combat stops the test and disables the checkbox", menu.test._checked == false
-    and menu.test._enabled == false and shownNames() == "")
+check("combat stops the test and tells the main window", ns.ThreatListTesting() == false and shownNames() == "" and synced == 1)
+ns.SetThreatListTest(true)
+check("test mode cannot start in combat", ns.ThreatListTesting() == false and shownNames() == "")
 world.combat = false
 driver._OnEvent(driver, "PLAYER_REGEN_ENABLED")
-check("leaving combat enables the test checkbox", menu.test._enabled == true and not menu.test._checked)
+ns.SetThreatListTest(true)
+check("leaving combat: test mode can start again", ns.ThreatListTesting() == true and list.title._text == "Threat list demo"
+    and synced == 2)
+ns.SetThreatListTest(false)
+check("test mode off again", ns.ThreatListTesting() == false)
+ns.SyncThreatListSection = nil
 menu:Hide()
 TrisThreatDB.debugLog = false
 partyWorld()
@@ -493,6 +528,100 @@ cfg.visibility = "always"
 world.combat = false
 ns.RefreshThreatList()
 check("always: shown out of combat", list._shown)
+
+-- Zone ("Show in"): everywhere (default), groups, dungeons and raids; it combines with the visibility mode.
+check("zone events: entering the world and changing the zone are registered", driver._events.PLAYER_ENTERING_WORLD
+    and driver._events.ZONE_CHANGED_NEW_AREA and driver._events.GROUP_ROSTER_UPDATE)
+local function fire(event) -- an event, then the next allowed frame
+    clock = clock + 0.3
+    driver._OnEvent(driver, event)
+    if driver._OnUpdate then driver._OnUpdate(driver, 0.016) end
+end
+world.raid, world.party, world.instance = false, false, nil
+ns.RefreshThreatList()
+check("zone everywhere: shown solo in the open world", cfg.zone == "everywhere" and list._shown)
+cfg.zone = "group"
+ns.RefreshThreatList()
+check("zone group: hidden while solo", not list._shown)
+world.party = true
+fire("GROUP_ROSTER_UPDATE")
+check("zone group: shown when a party forms", list._shown and shownNames() == "Tank,Hunter,Me,Pet,Wolf", shownNames())
+world.party = false
+fire("GROUP_ROSTER_UPDATE")
+check("zone group: hidden again when the group ends", not list._shown)
+world.party, world.raid, world.count = false, true, 1
+world.units.raid1, world.threat.raid1 = { name = "Raider", class = "MAGE" }, { false, 1, 50 }
+fire("GROUP_ROSTER_UPDATE")
+check("zone group: a raid counts as a group", list._shown and shownNames() == "Raider", shownNames())
+partyWorld()
+world.party = false
+cfg.zone = "instance"
+ns.RefreshThreatList()
+check("zone instance: hidden in the open world, also in a group", not list._shown)
+world.party = true
+fire("GROUP_ROSTER_UPDATE")
+check("zone instance: a group alone is not enough", not list._shown)
+for _, kind in ipairs({ "party", "raid", "scenario" }) do
+    world.instance = kind
+    fire("ZONE_CHANGED_NEW_AREA")
+    check("zone instance: shown in " .. kind, list._shown)
+end
+for _, kind in ipairs({ "pvp", "arena", "none" }) do
+    world.instance = kind
+    fire("ZONE_CHANGED_NEW_AREA")
+    check("zone instance: hidden in " .. kind, not list._shown)
+end
+world.instance = nil
+fire("PLAYER_ENTERING_WORLD")
+check("entering the world asks again after a second (IsInInstance can be stale)", #timers == 1 and timers[1].seconds == 1)
+world.instance = "party"
+timers[1].fn()
+check("the timer refresh shows the list once the instance is known", list._shown)
+timers = {}
+_G.IsInInstance = function() error("not available") end
+cfg.zone = "instance"
+ns.UpdateThreatList()
+check("IsInInstance failing (pcall): treated as outside, no error", not list._shown)
+_G.IsInInstance = function() return world.instance ~= nil, world.instance end
+cfg.visibility = "combat"
+world.instance, world.combat = "raid", false
+ns.RefreshThreatList()
+check("zone and visibility combine: right zone, out of combat: hidden", not list._shown)
+world.combat = true
+fire("PLAYER_REGEN_DISABLED")
+check("zone and visibility combine: right zone, in combat: shown", list._shown)
+world.instance = nil
+fire("ZONE_CHANGED_NEW_AREA")
+check("zone and visibility combine: wrong zone, in combat: hidden", not list._shown)
+world.combat = false
+cfg.visibility = "always"
+ns.RefreshThreatList()
+check("wrong zone, always: hidden", not list._shown)
+-- Bypass: settings window, options dialog, test mode, moving or resizing show the list in any zone.
+ns.previewWanted = function() return true end
+ns.UpdateThreatList()
+check("zone bypass: the open settings window shows the list", list._shown)
+ns.previewWanted = nil
+ns.UpdateThreatList()
+check("zone bypass ends with the settings window", not list._shown)
+ns.OpenThreatListOptions()
+check("zone bypass: the open options dialog shows the list", list._shown)
+ns.threatListOptions:Hide()
+check("zone bypass ends with the dialog", not list._shown)
+ns.SetThreatListTest(true)
+check("zone bypass: test mode shows the list", list._shown and list.title._text == "Threat list demo")
+ns.SetThreatListTest(false)
+check("zone bypass ends with test mode", not list._shown)
+ns.SetThreatListTest(true)
+list.header._OnDragStart(list.header)
+ns.SetThreatListTest(false)
+check("zone bypass: moving the list keeps it shown", list._shown and list._moving == true)
+list.header._OnDragStop(list.header)
+ns.UpdateThreatList()
+check("zone bypass ends after the move", not list._shown)
+cfg.zone = "everywhere"
+ns.RefreshThreatList()
+check("zone everywhere again: shown", list._shown)
 
 -- Throttle: events set the dirty flag (OnUpdate), at most one rebuild per 0.2 s
 local updates, realUpdate = 0, ns.UpdateThreatList
@@ -605,12 +734,11 @@ check("combat: moving and resizing are refused", not list._moving and not list.r
 local savedPoint = list._point
 ns.RefreshThreatList()
 check("combat: refresh leaves position and size of window and container alone", list._point == savedPoint and #violations == 0)
-ns.OpenThreatListOptions()
-local modeCtl = ns.threatListOptions.controls.mode
-modeCtl.change("sorted")
-check("combat: the mode cannot be changed and the dropdown is disabled", cfg.mode == "interactive"
-    and modeCtl.widget._enabled == false and #violations == 0)
-ns.threatListOptions:Hide()
+ns.ChangeThreatList("mode", "sorted")
+check("combat: the mode cannot be changed (main window dropdown)", cfg.mode == "interactive" and #violations == 0)
+ns.ChangeThreatList("specIcon", true)
+check("combat: other settings still go through", cfg.specIcon == true and #violations == 0)
+ns.ChangeThreatList("specIcon", false)
 cfg.enabled = false
 ns.RefreshThreatList()
 check("combat: switching the list off only dims the container (alpha 0) and waits for the end of combat",
@@ -629,6 +757,28 @@ ns.RefreshThreatList()
 check("visibility In Combat: container driven by a state driver, rows stay bound, window hidden",
     stateDrivers[hostFrame] == "visibility=[combat] show; hide" and units() == "party1,party2,party3,player,pet,partypet2"
     and not list._shown)
+cfg.zone, world.instance = "instance", nil
+ns.RefreshThreatList()
+check("zone wrong + In Combat: no state driver (the rows would show in combat), container hidden, rows still bound",
+    stateDrivers[hostFrame] == nil and not hostFrame._shown and units() == "party1,party2,party3,player,pet,partypet2")
+world.instance = "party"
+ns.RefreshThreatList()
+check("zone right + In Combat: state driver again", stateDrivers[hostFrame] == "visibility=[combat] show; hide")
+world.instance = nil
+world.combat = true
+clearViolations()
+driver._OnEvent(driver, "PLAYER_REGEN_DISABLED")
+ns.UpdateThreatList()
+check("zone wrong in combat: window hidden, container only dimmed, nothing protected touched", not list._shown
+    and hostFrame._alpha == 0 and #violations == 0)
+world.combat = false
+driver._OnEvent(driver, "PLAYER_REGEN_ENABLED")
+cfg.zone, world.instance = "everywhere", nil
+cfg.enabled = false
+ns.RefreshThreatList()
+check("list off with In Combat: no state driver stays on the container", stateDrivers[hostFrame] == nil and not hostFrame._shown)
+cfg.enabled = true
+ns.RefreshThreatList()
 world.combat = true
 clearViolations()
 driver._OnEvent(driver, "PLAYER_REGEN_DISABLED")
