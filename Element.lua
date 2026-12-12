@@ -68,12 +68,12 @@ end
 
 -- Safe-target glow: a feathered light above the health bar's top edge (one straight edge, two radial end caps),
 -- radiating upward, so the bar's fill and dark track stay readable.
-ns.GLOW_GREEN = { 0.18, 0.85, 0.30 }
+ns.GLOW_COLOR = { 0.2, 0.85, 1.0 }
 function ns.GetSafeGlowColor()
-    return TrisThreatDB and TrisThreatDB.safeGlowColor or ns.GLOW_GREEN
+    return TrisThreatDB and TrisThreatDB.safeGlowColor or ns.GLOW_COLOR
 end
 local GLOW_TEXTURE = "Interface\\AddOns\\TrisThreat\\Assets\\Glow.tga"
-local GLOW_GAP = 2 -- starts just outside the bar's own border
+local GLOW_SINK = 0 -- px the light starts inside the bar's top edge: 0, so it never shows through the empty track
 -- Glow.tga (tools/Generate-GlowTexture.js): 20 feather tiles of TILE px, each in a CELL with a GUTTER of repeated
 -- edge texels, so filtering and mips never reach a neighbor tile.
 local ATLAS = { w = 512, h = 512, tile = 64, gutter = 8, cell = 80, cols = 6 }
@@ -125,8 +125,8 @@ local function layoutGlow(g, reach)
     put(g.top, "TOPLEFT", "TOPLEFT", reach, 0, "BOTTOMRIGHT", "TOPRIGHT", -reach, -reach)
 end
 
--- el (optional): the threat element. A strip above the bar lifts the glow over the strip; a strip below needs nothing.
-function ns.PlaceBroadGlow(g, parts, el)
+-- The glow belongs to the nameplate's health bar only (the threat element is not an input, it may be missing).
+function ns.PlaceBroadGlow(g, parts)
     local parent = parts.uf
     g:SetParent(parent)
     g:SetFrameStrata(parent:GetFrameStrata())
@@ -136,22 +136,21 @@ function ns.PlaceBroadGlow(g, parts, el)
     g:SetFrameLevel(math.max(parent:GetFrameLevel(), glowLevel))
     g:ClearAllPoints()
     local reach = TrisThreatDB.glowReach or 40
+    -- The two end caps are reach wide each and must fit inside the bar, so a narrow plate shortens the glow.
+    local barWidth = parts.bar.GetWidth and parts.bar:GetWidth()
+    if type(barWidth) == "number" and barWidth > 0 then reach = math.min(reach, math.floor(barWidth / 2)) end
     local db = TrisThreatDB
-    local extraLeft, extraRight, extraTop = 0, 0, 0
-    if el and el.look == "strip" then
-        local spec = ns.Layout("strip", db.side, ns.Measure(parts), db)
-        extraLeft, extraRight = 2, 6 -- strip background artwork extends beyond its frame
-        if ns.EffectiveSide("strip", db.side) ~= "bottom" then extraTop = 5 + spec.h + 3 end
-    end
-    -- The name is centered over the bar plus the level badge beside it (Blizzard anchors it bar-left .. badge-right),
-    -- so the glow's right end spans the badge too; otherwise it sits ~half a badge left of the name.
-    if parts.level then
-        local m = ns.Measure(parts)
-        if m.levelShown and m.levelRight then extraRight = extraRight + m.levelW + m.levelGap end
-    end
-    local lift = GLOW_GAP + extraTop
-    g:SetPoint("TOPLEFT", parts.bar, "TOPLEFT", -reach - GLOW_GAP - extraLeft, reach + lift)
-    g:SetPoint("BOTTOMRIGHT", parts.bar, "TOPRIGHT", reach + GLOW_GAP + extraRight, lift)
+    -- Length: px added to (negative: taken from) each end. The two caps must still fit, so the glow never gets
+    -- narrower than 2 * reach.
+    local length = db.glowLength or 0
+    if type(barWidth) == "number" and barWidth > 0 then length = math.max(length, reach - barWidth / 2) end
+    local x, y = db.glowX or 0, db.glowY or 0
+    -- Anchored to the nameplate's health bar only (the threat element may be missing or elsewhere): by default exactly
+    -- its width, so no feather reaches past the plate's left or right edge, starting at
+    -- the bar's top edge (GLOW_SINK px inside it, 0 by default). The glow sits behind the bar, so its track stays readable.
+    -- Length, X and Y move it from there.
+    g:SetPoint("TOPLEFT", parts.bar, "TOPLEFT", x - length, reach - GLOW_SINK + y)
+    g:SetPoint("BOTTOMRIGHT", parts.bar, "TOPRIGHT", x + length, -GLOW_SINK + y)
     local style = reach .. ":" .. (db.glowStrength or 90) .. ":" .. (db.glowFeather or 100)
         .. ":" .. table.concat(g.color, ":")
     if g.style ~= style then g.style = style; colorGlow(g); layoutGlow(g, reach) end -- settings changed
@@ -188,12 +187,12 @@ function ns.FadeBroadGlow(g, from, to, duration, onFinished)
     g.transition:Play()
 end
 
--- A glow kept on `owner[key]` (an element, so each plate has its own). el = the threat element, see above.
-function ns.ShowBroadGlow(owner, key, color, parts, el)
+-- A glow kept on `owner[key]` (an element, so each plate has its own).
+function ns.ShowBroadGlow(owner, key, color, parts)
     local g = owner[key]
     if not g then g = ns.CreateBroadGlow(color); owner[key] = g end
     g.color = color or ns.GetSafeGlowColor()
-    ns.PlaceBroadGlow(g, parts, el)
+    ns.PlaceBroadGlow(g, parts)
     g:Show()
     if g:GetAlpha() < 1 then ns.FadeBroadGlow(g, g:GetAlpha(), 1, 0.15) end
 end
@@ -202,6 +201,126 @@ function ns.HideBroadGlow(owner, key)
     local g = owner and owner[key]
     if g then if g.transition then g.transition:Stop() end; g:SetAlpha(1); g:Hide() end
 end
+
+----------------------------------------------------------------------------------------------------
+-- Arrows indicator: two chevrons beside the health bar, pointing at it (same condition as the glow).
+-- Assets/Arrow.tga (tools/Generate-ArrowArt.py) is a white chevron pointing right with a dark outline; tinted by the
+-- arrow color. The right-hand arrow is the same texture mirrored. They are anchored to the health bar and moved out
+-- past whatever else sits beside it (sideReach); pooled, faded and detached like the glow (DetachBroadGlow / FadeBroadGlow).
+----------------------------------------------------------------------------------------------------
+
+ns.ARROW_COLOR = { 1, 0.82, 0 }
+ns.ARROW_SIZE = 20 -- px at scale 1
+local ARROW_TEXTURE = "Interface\\AddOns\\TrisThreat\\Assets\\Arrow.tga"
+
+-- Screen rect of a frame: left, right, top, bottom (screen units), width, height. nil when unreadable (or secret).
+local function screenRect(frame)
+    local ok, left, bottom, width, height = pcall(frame.GetRect, frame)
+    if not ok or type(left) ~= "number" or type(width) ~= "number" then return nil end
+    if issecretvalue and (issecretvalue(left) or issecretvalue(width)) then return nil end
+    local scale = frame:GetEffectiveScale()
+    return left * scale, (left + width) * scale, (bottom + height) * scale, bottom * scale, width, height
+end
+
+-- Generic, like the room the threat element makes: whatever else sits on the plate beside the bar (level badge, elite
+-- icon, threat element, raid marker, other addons' icons) pushes the arrows outward. Any visible frame of the plate
+-- that overlaps the bar's height and has its center beyond the bar's left or right edge counts; the arrows then sit
+-- `gap` px outside the outermost one. Returns the extra px (in `f`'s units) to add on the left and on the right.
+local function sideReach(parts, f)
+    local bar = parts.bar
+    local bl, br, bt, bb = screenRect(bar)
+    if not bl then return 0, 0 end
+    local left, right, seen = 0, 0, { [f] = true, [parts.uf] = true, [bar] = true }
+    local trace = parts.blizzard and TrisThreatDB and TrisThreatDB.debugLog == true and (ns.reachTraces or 0) < 12 and {} or nil -- /trist log
+    local function consider(frame)
+        if type(frame) ~= "table" or seen[frame] then return end
+        seen[frame] = true
+        local visible = frame.IsVisible and frame:IsVisible()
+        local l, r, t, b = screenRect(frame)
+        if trace then
+            local name = frame.GetName and frame:GetName() or (frame.GetObjectType and frame:GetObjectType()) or "?"
+            trace[#trace + 1] = ("%s vis=%s rect=%s,%s,%s,%s"):format(tostring(name), tostring(visible), tostring(l and math.floor(l)),
+                tostring(r and math.floor(r)), tostring(t and math.floor(t)), tostring(b and math.floor(b)))
+        end
+        if not visible then return end
+        if not l or t <= bb or b >= bt then return end -- unreadable, or not beside the bar
+        local center = (l + r) / 2
+        if center < bl then left = math.max(left, bl - l)
+        elseif center > br then right = math.max(right, r - br) end
+    end
+    consider(parts.level)
+    for _, parent in ipairs({ parts.uf, parts.uf.GetParent and parts.uf:GetParent() or nil }) do
+        if parent ~= UIParent and parent.GetChildren then
+            for _, child in ipairs({ parent:GetChildren() }) do consider(child) end
+        end
+    end
+    local scale = f:GetEffectiveScale()
+    if type(scale) ~= "number" or scale <= 0 then return 0, 0 end
+    if trace then
+        ns.reachTraces = (ns.reachTraces or 0) + 1
+        ns.DebugLog("reach", ("bar %d..%d top %d bottom %d; reach L %.1f R %.1f (screen px); %d frames: %s"):format(
+            bl, br, bt, bb, left, right, #trace, table.concat(trace, " | ")))
+    end
+    return left / scale, right / scale
+end
+
+-- kind: "target" for the target's arrows (own look settings), anything else for the safe enemy's.
+local function arrowKey(kind, name)
+    return (kind == "target" and "targetArrow" or "arrow") .. name
+end
+
+function ns.GetArrowColor(kind)
+    return TrisThreatDB and TrisThreatDB[arrowKey(kind, "Color")] or ns.ARROW_COLOR
+end
+
+function ns.CreateArrows()
+    local f = CreateFrame("Frame", nil, UIParent)
+    f.trisThreatArrows = true
+    f:SetAlpha(0)
+    f.left = f:CreateTexture(nil, "ARTWORK")
+    f.left:SetTexture(ARROW_TEXTURE)
+    f.right = f:CreateTexture(nil, "ARTWORK")
+    f.right:SetTexture(ARROW_TEXTURE)
+    f.right:SetTexCoord(1, 0, 0, 1) -- mirrored: points left
+    return f
+end
+
+function ns.PlaceArrows(f, parts, kind)
+    local parent, db = parts.uf, TrisThreatDB
+    f:SetParent(parent)
+    f:SetFrameStrata(parent:GetFrameStrata())
+    -- Just above the health bar (so the arrows show), below the threat element and its text.
+    local barLevel = parts.bar and parts.bar.GetFrameLevel and parts.bar:GetFrameLevel()
+    local level = type(barLevel) == "number" and barLevel + 1 or parent:GetFrameLevel() + 1
+    f:SetFrameLevel(math.max(parent:GetFrameLevel(), level))
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", parts.bar, "TOPLEFT", 0, 0)
+    f:SetPoint("BOTTOMRIGHT", parts.bar, "BOTTOMRIGHT", 0, 0)
+    local size = ns.ARROW_SIZE * (db[arrowKey(kind, "Scale")] or 1)
+    local gap, y = db[arrowKey(kind, "Gap")] or 4, db[arrowKey(kind, "Y")] or 0
+    local shiftL, shiftR = db[arrowKey(kind, "LeftX")] or 0, db[arrowKey(kind, "RightX")] or 0
+    local color = ns.GetArrowColor(kind)
+    local okReach, leftReach, rightReach = pcall(sideReach, parts, f)
+    if not okReach then leftReach, rightReach = 0, 0 end
+    f.left:ClearAllPoints()
+    f.left:SetSize(size, size)
+    f.left:SetPoint("RIGHT", f, "LEFT", -(gap + leftReach) + shiftL, y)
+    f.right:ClearAllPoints()
+    f.right:SetSize(size, size)
+    f.right:SetPoint("LEFT", f, "RIGHT", gap + rightReach + shiftR, y)
+    for _, region in ipairs({ f.left, f.right }) do region:SetVertexColor(color[1], color[2], color[3], 1) end
+end
+
+-- Arrows kept on `owner[key]` (the options preview).
+function ns.ShowArrows(owner, key, parts, kind)
+    local f = owner[key]
+    if not f then f = ns.CreateArrows(); owner[key] = f end
+    ns.PlaceArrows(f, parts, kind)
+    f:Show()
+    if f:GetAlpha() < 1 then ns.FadeBroadGlow(f, f:GetAlpha(), 1, 0.15) end
+end
+ns.HideArrows = ns.HideBroadGlow
+ns.DetachArrows = ns.DetachBroadGlow
 
 -- Switches the regions to one look. Only runs when the look or side changes.
 local function configure(el, look, side)
@@ -271,6 +390,8 @@ function ns.PlaceElement(el, parts, spec)
     local previousParent = el.GetParent and el:GetParent()
     if previousParent and previousParent ~= parent then
         ns.DetachBroadGlow(el.safeGlow)
+        ns.DetachArrows(el.safeArrows)
+        ns.DetachArrows(el.targetArrows)
         el:ClearAllPoints()
     end
     el:SetParent(parent)
@@ -394,14 +515,6 @@ end
 
 local BLIZZARD_KEYS = { "HealthBarsContainer", "CastBarsContainer", "AurasFrame", "PlayerLevelDiffFrame",
     "RaidTargetFrame", "ClassificationFrame", "LevelFrame", "SoftTargetFrame", "name", "selectionHighlight" }
-
-local function screenRect(frame)
-    local ok, left, bottom, width, height = pcall(frame.GetRect, frame)
-    if not ok or type(left) ~= "number" or type(width) ~= "number" then return nil end
-    if issecretvalue and (issecretvalue(left) or issecretvalue(width)) then return nil end
-    local scale = frame:GetEffectiveScale()
-    return left * scale, (left + width) * scale, (bottom + height) * scale, bottom * scale, width, height
-end
 
 -- Other addons re-anchor their icons on their own schedule (Questie calls SetPoint("LEFT", x, y) on every
 -- refresh). A post-hook on that icon's SetPoint adds our shift to whatever it sets, so the icon stays out of

@@ -83,6 +83,48 @@ local gd = ns.NormalizeDB({ glowReach = 500, glowStrength = 1, glowFeather = "x"
 check("glow settings are clamped and defaulted", gd.glowReach == 80 and gd.glowStrength == 10 and gd.glowFeather == 100)
 local wd = ns.NormalizeDB({ glowWidth = -28, glowOffset = -4 })
 check("retired glow width and offset are dropped", wd.glowWidth == nil and wd.glowOffset == nil)
+-- Indicators: glow Length/X/Y and the Arrows
+local id = ns.NormalizeDB({})
+check("indicator defaults: glow offsets 0, cyan glow, arrows off with a cyan 1.0 / gap 4 / y 0 look",
+    id.glowLength == 0 and id.glowX == 0 and id.glowY == 0 and id.safeGlowColor[1] == 0.2 and id.safeGlowColor[2] == 0.85
+    and id.safeGlowColor[3] == 1 and id.arrows == false and id.arrowColor[1] == 0.2 and id.arrowColor[2] == 0.85
+    and id.arrowColor[3] == 1 and id.arrowScale == 1 and id.arrowGap == 4 and id.arrowY == 0)
+local sc = ns.NormalizeDB({ safeGlowColor = { 0.18, 0.85, 0.30 } })
+check("a saved glow color stays (no migration to the new default)", sc.safeGlowColor[1] == 0.18 and sc.safeGlowColor[3] == 0.30)
+local sc = ns.NormalizeDB({ scaleUp = "yes", scaleMax = 9 })
+local sc2 = ns.NormalizeDB({ scaleMax = 0.2 })
+check("Scale defaults off at 1.5, clamps to 1..2 and rejects junk", ns.NormalizeDB({}).scaleUp == false
+    and ns.NormalizeDB({}).scaleMax == 1.5 and sc.scaleUp == false and sc.scaleMax == 2 and sc2.scaleMax == 1)
+local hi = ns.NormalizeDB({ glowLength = 99, glowX = 99.4, glowY = -99, arrowScale = 9, arrowGap = 99, arrowY = -99 })
+local lo = ns.NormalizeDB({ glowLength = -99, glowX = -99, glowY = 99, arrowScale = 0.1, arrowGap = -99, arrowY = 99 })
+check("glow Length, X and Y clamp to -40..40", hi.glowLength == 40 and hi.glowX == 40 and hi.glowY == -40
+    and lo.glowLength == -40 and lo.glowX == -40 and lo.glowY == 40)
+check("arrow size clamps to 0.5..2, distance to -10..30, Y to -20..20", hi.arrowScale == 2 and hi.arrowGap == 30
+    and hi.arrowY == -20 and lo.arrowScale == 0.5 and lo.arrowGap == -10 and lo.arrowY == 20)
+local junk = ns.NormalizeDB({ glowLength = "x", glowX = {}, arrowScale = 0.74, arrowGap = 3.6, arrows = "yes",
+    arrowColor = { 5, "x", -1 } })
+check("garbage indicator values fall back or round; arrows stays a boolean; colors clamp",
+    junk.glowLength == 0 and junk.glowX == 0 and junk.arrowScale == 0.7 and junk.arrowGap == 4 and junk.arrows == false
+    and junk.arrowColor[1] == 1 and junk.arrowColor[2] == 0.85 and junk.arrowColor[3] == 0)
+check("arrows can be switched on and normalizing twice changes nothing", ns.NormalizeDB({ arrows = true }).arrows == true
+    and ns.NormalizeDB(ns.NormalizeDB({ arrowScale = 1.3, glowX = -7 })).arrowScale == 1.3
+    and ns.NormalizeDB(ns.NormalizeDB({ glowX = -7 })).glowX == -7)
+-- My target / Safe enemy groups
+local tg = ns.NormalizeDB({})
+check("group defaults: Safe enemy on, My target off with arrows + scale 1.3 and a gold look",
+    tg.safeMark == true and tg.targetMark == false and tg.targetArrows == true and tg.targetScaleUp == true
+    and tg.targetScale == 1.3 and tg.targetArrowColor[1] == 1 and tg.targetArrowColor[2] == 0.82 and tg.targetArrowColor[3] == 0
+    and tg.targetArrowScale == 1 and tg.targetArrowGap == 4 and tg.targetArrowY == 0)
+local tj = ns.NormalizeDB({ targetMark = "yes", targetScale = 9, targetArrowScale = 9, targetArrowGap = -99, targetArrowY = 99,
+    targetArrowColor = { 5, "x", -1 }, safeMark = 0 })
+check("target values clamp, junk falls back, switches stay booleans (a saved safeMark=false is not forced on)",
+    tj.targetMark == false and tj.targetScale == 2 and tj.targetArrowScale == 2 and tj.targetArrowGap == -10
+    and tj.targetArrowY == 20 and tj.targetArrowColor[1] == 1 and tj.targetArrowColor[2] == 0.82 and tj.targetArrowColor[3] == 0
+    and tj.safeMark == false and ns.NormalizeDB({ safeMark = false }).safeMark == false)
+check("arrow side shifts default to 0; left clamps to -80..30, right to -30..80", id.arrowLeftX == 0 and id.arrowRightX == 0 and tg.targetArrowRightX == 0
+    and ns.NormalizeDB({ arrowRightX = 999 }).arrowRightX == 80 and ns.NormalizeDB({ targetArrowLeftX = -999 }).targetArrowLeftX == -80 and ns.NormalizeDB({ arrowLeftX = 999 }).arrowLeftX == 30)
+check("the target's arrow look is independent of the safe enemy's", ns.NormalizeDB({ arrowGap = 20 }).targetArrowGap == 4
+    and ns.NormalizeDB({ targetArrowGap = 20 }).arrowGap == 4)
 check("glow coverage: full at the bar, none past the reach", ns.GlowCoverage(1, 24, 100) == 1 and ns.GlowCoverage(25, 24, 100) == 0)
 check("glow coverage falls monotonically", ns.GlowCoverage(6, 24, 100) > ns.GlowCoverage(12, 24, 100)
     and ns.GlowCoverage(12, 24, 100) > ns.GlowCoverage(20, 24, 100))

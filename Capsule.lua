@@ -5,6 +5,8 @@ local active = {}   -- unit token -> element
 local pool = {}
 local tints = {}    -- unit token -> color while the Blizzard health bar is tinted by threat
 local safeGlows, safePool = {}, {}
+local safeArrows, arrowPool = {}, {} -- the safe enemy's Arrows, same lifecycle as the glow
+local targetArrows = {} -- the target's arrows (same pool of frames)
 local safeSince = {} -- unit token -> GetTime() since it became a safe pick
 local glowState = {} -- unit token -> true while its safe glow is on (only to log the changes)
 local scaledLogged = {} -- unit token -> "readable" / "secret" / "nil": last logged class of its threat percentage
@@ -123,7 +125,15 @@ local function release(unit)
         safePool[#safePool + 1] = safe
         el.safeGlow = nil
     end
-    ns.DetachBroadGlow(el.valueGlow)
+    for _, spec in ipairs({ { "safeArrows", safeArrows }, { "targetArrows", targetArrows } }) do
+        local arrows = el[spec[1]]
+        if arrows then
+            spec[2][unit] = nil
+            ns.DetachArrows(arrows)
+            arrowPool[#arrowPool + 1] = arrows
+            el[spec[1]] = nil
+        end
+    end
     ns.ReleaseForeign(el)
     if el.parts then
         clearTint(unit, el.parts)
@@ -176,32 +186,7 @@ local function curveColor(key, value)
     return { r, g, b }
 end
 
--- Glow strength for a threat percentage: 1 at 0 %, fading to 0 at 100 %. The number may be secret; the engine evaluates
--- the curve and the alpha goes straight into SetAlpha (never compared). nil when the curve cannot be evaluated.
-local alphaCurve
-local function glowAlpha(value)
-    if value == nil then return nil end
-    if alphaCurve == nil then
-        alphaCurve = false
-        if C_CurveUtil and C_CurveUtil.CreateColorCurve and CreateColor then
-            local ok, curve = pcall(C_CurveUtil.CreateColorCurve)
-            if ok and curve and pcall(function()
-                if curve.SetType and Enum and Enum.LuaCurveType then curve:SetType(Enum.LuaCurveType.Linear) end
-                curve:AddPoint(0, CreateColor(1, 1, 1, 1))
-                curve:AddPoint(100, CreateColor(1, 1, 1, 0))
-                curve:AddPoint(10000, CreateColor(1, 1, 1, 0))
-            end) then alphaCurve = curve end
-        end
-    end
-    if not alphaCurve then return nil end
-    local ok, color = pcall(alphaCurve.Evaluate, alphaCurve, value)
-    if not ok or not color then return nil end
-    local ok2, _, _, _, alpha = pcall(color.GetRGBA, color)
-    if not ok2 then return nil end
-    return alpha
-end
-
--- Used by /tt probe.
+-- Used by /trist probe.
 function ns.ProbeCurve(value)
     local color = curveColor("dps", value)
     return color ~= nil, color
@@ -514,21 +499,9 @@ function ns.UpdateUnit(unit, relative)
     ns.Arrange(el, parts)
     ns.PaintElement(el, color, text, fill, isTargetPlate(plate), low, high, relativeFallback)
 
-    -- Worth attacking (damage: nothing on you yet) or worth picking up (tank: lost it): the element grows (readable
-    -- status), and the halo glows the stronger the lower your threat percentage is (secret value, via the curve).
+    -- Worth attacking (damage: nothing on you yet) or worth picking up (tank: lost it): the element grows (readable status).
     if status ~= false and (role == "tank" and status < 3 or role ~= "tank" and status == 0) then
         el:SetScale(el:GetScale() * 1.3)
-    end
-    local alpha = db.safeGlow and glowAlpha(scaled)
-    if alpha ~= nil and alpha ~= false then
-        local g = el.valueGlow
-        if not g then g = ns.CreateBroadGlow(db.safeGlowColor or ns.GLOW_GREEN); el.valueGlow = g end
-        g.color = db.safeGlowColor or ns.GLOW_GREEN
-        ns.PlaceBroadGlow(g, parts, el)
-        g:Show()
-        if not pcall(g.SetAlpha, g, alpha) and db.debugLog == true then ns.DebugLog("glow", unit .. " value glow: SetAlpha refused the value") end
-    elseif el.valueGlow then
-        ns.DetachBroadGlow(el.valueGlow)
     end
 
     if db.colorBar and parts.blizzard then
@@ -619,34 +592,121 @@ end
 
 -- Safe-target halos are pooled separately from the threat meter.
 ns.safeGlows = safeGlows
+ns.safeArrows = safeArrows
+ns.targetArrows = targetArrows
 
-local function setSafe(unit, plate, on)
-    local g = safeGlows[unit]
+-- One indicator (glow or arrows) of one plate: faded in while `on`, faded out, detached and pooled when not.
+-- registry[unit] = the frame, owner field = where the plate's element remembers it; place(frame) anchors it.
+local function syncSafe(registry, pool, field, unit, on, make, place)
+    local g = registry[unit]
     if not on then
         if g and not g.removing then
             g.removing = true
             ns.FadeBroadGlow(g, g:GetAlpha(), 0, 0.1, function()
-                if safeGlows[unit] ~= g or not g.removing then return end
-                safeGlows[unit] = nil
-                if active[unit] and active[unit].safeGlow == g then active[unit].safeGlow = nil end
+                if registry[unit] ~= g or not g.removing then return end
+                registry[unit] = nil
+                if active[unit] and active[unit][field] == g then active[unit][field] = nil end
                 ns.DetachBroadGlow(g)
-                safePool[#safePool + 1] = g
+                pool[#pool + 1] = g
             end)
         end
         return
     end
     local needsFade = not g or g.removing
     if not g then
-        g = table.remove(safePool) or ns.CreateBroadGlow(TrisThreatDB.safeGlowColor or ns.GLOW_GREEN)
+        g = table.remove(pool) or make()
         g:SetAlpha(0)
-        safeGlows[unit] = g
+        registry[unit] = g
     end
     g.removing = false
-    g.color = TrisThreatDB.safeGlowColor or ns.GLOW_GREEN
-    if active[unit] then active[unit].safeGlow = g end
-    ns.PlaceBroadGlow(g, getParts(plate), active[unit])
+    if active[unit] then active[unit][field] = g end
+    place(g)
     g:Show()
     if needsFade then ns.FadeBroadGlow(g, g:GetAlpha(), 1, 0.15) end
+end
+
+-- Scale indicator: the safe enemy's nameplate (its UnitFrame, which carries bar, name and our parts) grows to
+-- db.scaleMax. Probed in game (/trist scale): SetScale on a Blizzard plate frame works in and out of combat, is not
+-- protected, and Blizzard does not reset it. Plates are recycled, so the old scale is put back whenever the indicator
+-- goes off, the unit changes plate or the plate is removed.
+local scaledPlates = {} -- unit token -> { uf = UnitFrame, old = scale before we touched it }
+local function resetPlateScale(unit)
+    local s = scaledPlates[unit]
+    if not s then return end
+    scaledPlates[unit] = nil
+    pcall(s.uf.SetScale, s.uf, s.old)
+    if s.pinned then -- Blizzard anchors the UnitFrame with SetAllPoints(plate): put that back
+        pcall(s.uf.ClearAllPoints, s.uf)
+        pcall(s.uf.SetAllPoints, s.uf, s.plate)
+    end
+end
+ns.ResetPlateScale = resetPlateScale
+
+local function syncPlateScale(unit, plate, size) -- size: the scale to give the plate, nil/false = back to normal
+    local parts = size and plate and getParts(plate)
+    if not (parts and parts.blizzard) then resetPlateScale(unit); return end
+    local s = scaledPlates[unit]
+    if s and s.uf ~= parts.uf then resetPlateScale(unit); s = nil end
+    if not s then
+        local ok, old = pcall(parts.uf.GetScale, parts.uf)
+        if not (ok and type(old) == "number" and not issecretvalue(old)) then old = 1 end
+        s = { uf = parts.uf, old = old }
+        scaledPlates[unit] = s
+    end
+    -- Blizzard anchors the UnitFrame with SetAllPoints(plate), so a plain SetScale would grow only what has a fixed size
+    -- (bar height, text) while the width stays: a chubby bar. Pinning it to the plate's center with the plate's size
+    -- makes the whole frame grow evenly. An unreadable plate size keeps the plain scale.
+    if not s.pinned then
+        local okS, w, h = pcall(plate.GetSize, plate)
+        if okS and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 and not issecretvalue(w) and not issecretvalue(h) then
+            s.pinned, s.plate, s.w, s.h = true, plate, w, h
+            pcall(s.uf.ClearAllPoints, s.uf)
+            pcall(s.uf.SetPoint, s.uf, "CENTER", plate, "CENTER", 0, 0)
+            pcall(s.uf.SetSize, s.uf, w, h)
+        end
+    end
+    pcall(s.uf.SetScale, s.uf, size)
+    if TrisThreatDB and TrisThreatDB.debugLog == true and not s.logged then -- one measurement per scaled plate (/trist log)
+        s.logged = true
+        local function num(frame, method)
+            if not frame then return "-" end
+            local ok, v = pcall(frame[method], frame)
+            return ok and type(v) == "number" and not issecretvalue(v) and ("%.1f"):format(v) or "?"
+        end
+        local function measure(label)
+            local uf, container = s.uf, s.uf.HealthBarsContainer
+            ns.DebugLog("scale", ("%s %s: pinned %s (plate size %sx%s), scale %s, uf %sx%s, bar %sx%s, plate %sx%s, effective %s"):format(
+                unit, label, tostring(s.pinned == true), tostring(s.w), tostring(s.h),
+                num(uf, "GetScale"), num(uf, "GetWidth"), num(uf, "GetHeight"), num(container, "GetWidth"), num(container, "GetHeight"),
+                num(plate, "GetWidth"), num(plate, "GetHeight"), num(uf, "GetEffectiveScale")))
+        end
+        pcall(measure, "now")
+        C_Timer.After(0.3, function() pcall(measure, "0.3 s later") end)
+    end
+end
+
+-- One plate's marks. safeOn: it is the safe pick (Glow: safeGlow, Arrows: arrows, Scale: scaleUp). targetOn: it is
+-- your target (Arrows: targetArrows, Scale: targetScaleUp). Both: the larger size wins and the target's arrows replace
+-- the safe ones (two pairs on one bar would overlap).
+local function setMarks(unit, plate, safeOn, targetOn)
+    local db = TrisThreatDB
+    local size
+    if safeOn and db.scaleUp then size = db.scaleMax or 1.5 end
+    if targetOn and db.targetScaleUp then size = math.max(size or 0, db.targetScale or 1.3) end
+    syncPlateScale(unit, plate, size)
+    syncSafe(safeGlows, safePool, "safeGlow", unit, safeOn and db.safeGlow, function()
+        return ns.CreateBroadGlow(db.safeGlowColor or ns.GLOW_COLOR)
+    end, function(g)
+        g.color = db.safeGlowColor or ns.GLOW_COLOR
+        ns.PlaceBroadGlow(g, getParts(plate))
+    end)
+    local targetArrowsOn = targetOn and db.targetArrows
+    syncSafe(safeArrows, arrowPool, "safeArrows", unit, safeOn and db.arrows and not targetArrowsOn, ns.CreateArrows, function(f)
+        ns.PlaceArrows(f, getParts(plate))
+    end)
+    syncSafe(targetArrows, arrowPool, "targetArrows", unit, targetArrowsOn, ns.CreateArrows, function(f)
+        ns.PlaceArrows(f, getParts(plate), "target")
+    end)
 end
 
 -- Settings "Test" button: shows the safe halo on the current target for a moment, whatever its real threat.
@@ -671,7 +731,7 @@ local function safeInfo(unit, status, holder, plate)
     }
 end
 
-if ns.Log then ns.Log.SetCap("safe", 600); ns.Log.SetCap("glow", 200) end
+if ns.Log then ns.Log.SetCap("safe", 600); ns.Log.SetCap("glow", 200); ns.Log.SetCap("scale", 60); ns.Log.SetCap("reach", 20) end
 
 local function show(value)
     if value == nil then return "-" end
@@ -729,11 +789,11 @@ local function contextText()
     local role = ns.GetRole()
     local _, why = ns.DetectRole()
     return "ctx role=" .. tostring(role) .. " (" .. tostring(why) .. "), enabled=" .. tostring(TrisThreatDB.enabled)
-        .. ", safeGlow=" .. tostring(TrisThreatDB.safeGlow) .. ", group=" .. tostring(IsInGroup and IsInGroup())
+        .. ", safeGlow=" .. tostring(TrisThreatDB.safeGlow) .. ", arrows=" .. tostring(TrisThreatDB.arrows) .. ", group=" .. tostring(IsInGroup and IsInGroup())
         .. ", instance=" .. tostring(IsInInstance and IsInInstance()) .. ", combat=" .. tostring(InCombatLockdown and InCombatLockdown())
 end
 
--- "/tt safe": what the safe-glow decision sees for every nameplate (also written automatically, see RefreshSafe).
+-- "/trist safe": what the safe-glow decision sees for every nameplate (also written automatically, see RefreshSafe).
 function ns.SafeReport()
     local rows = 0
     local function out(text)
@@ -762,7 +822,13 @@ function ns.RefreshSafe()
         local context = contextText()
         logChange("ctx", context, (context:gsub("combat=%a+", "")))
     end
-    if db and db.enabled and db.safeGlow and ns.GetRole() ~= "tank" then
+    -- "Safe enemy" marks: not for tanks. "My target" marks: any role, any target you can attack.
+    local safeWanted = db and db.enabled and db.safeMark and (db.safeGlow or db.arrows or db.scaleUp)
+        and ns.GetRole() ~= "tank"
+    local targetWanted = db and db.enabled and db.targetMark and (db.targetArrows or db.targetScaleUp)
+    local targetPlate = targetWanted and C_NamePlate.GetNamePlateForUnit("target")
+    local targetUnit
+    if safeWanted or targetWanted or (db and db.enabled and testUnit) then
         for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
             local unit = plateUnit(plate)
             if unit then
@@ -771,10 +837,13 @@ function ns.RefreshSafe()
                 if issecretvalue(attackable) then attackable = true end
                 local dead = UnitIsDead(unit)
                 if issecretvalue(dead) then dead = false end
-                local showUnit = attackable and not dead
+                if targetPlate and plate == targetPlate and attackable and not dead then targetUnit = unit end
+                local showUnit = safeWanted and attackable and not dead
                     and ns.ShouldShow(db, safeClassification(unit), IsInInstance and IsInInstance() or false,
                         IsInGroup and IsInGroup() or false)
-                if showUnit then
+                if not safeWanted then
+                    -- nothing to decide for the safe pick
+                elseif showUnit then
                     local status = readStatus(unit)
                     local holder = ns.IsSafeStatus(status) and holderOf(unit)
                     local info = holder and safeInfo(unit, status, holder, plate)
@@ -805,12 +874,14 @@ function ns.RefreshSafe()
             glowState[unit] = on or nil
             ns.DebugLog("glow", unit .. (on and (" on, holder " .. tostring(candidates[unit] and candidates[unit].holder or "test")) or " off"))
         end
-        setSafe(unit, plate, on)
+        setMarks(unit, plate, on, unit == targetUnit)
     end
-    for unit in pairs(safeGlows) do
-        if not plates[unit] then
-            if glowState[unit] then glowState[unit] = nil; ns.DebugLog("glow", unit .. " off, plate gone") end
-            setSafe(unit, nil, false)
+    for _, registry in ipairs({ safeGlows, safeArrows, targetArrows, scaledPlates }) do
+        for unit in pairs(registry) do
+            if not plates[unit] then
+                if glowState[unit] then glowState[unit] = nil; ns.DebugLog("glow", unit .. " off, plate gone") end
+                setMarks(unit, nil, false, false)
+            end
         end
     end
 end
@@ -934,6 +1005,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         safeDirty = true
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         release(arg1)
+        resetPlateScale(arg1)
         if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true end
         safeDirty = true
         if arg1 == previewUnit then clearPreview(); if preview then preview:Hide() end end
@@ -948,6 +1020,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
     elseif event == "PLAYER_TARGET_CHANGED" then
         -- Target border on the badge, and the test element follows the target while the options are open.
         dirty = true
+        safeDirty = true -- the target's own marks (arrows, size) move to the new target
         if ns.nameplatePreviewWanted and ns.nameplatePreviewWanted() then
             C_Timer.After(0, ns.ShowPreview) -- the new target's plate exists one frame later
         end

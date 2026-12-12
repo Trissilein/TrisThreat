@@ -36,6 +36,7 @@ local methods = {
     GetWidth = function(self) return self._width or 1024 end,
     GetHeight = function(self) return self._height or 768 end,
     SetTextHeight = function(self, height) self._textHeight = height end,
+    SetFont = function(self, path, size, flags) self._font, self._textHeight, self._flags = path, size, flags; return true end,
     SetChecked = function(self, checked) self._checked = checked end,
     GetChecked = function(self) return self._checked end,
     SetEnabled = function(self, enabled) self._enabled = enabled end,
@@ -182,31 +183,27 @@ local cfg = TrisThreatDB.threatList
 check("threat list is off by default with room for 5 rows", cfg.enabled == false and cfg.width == 240 and cfg.height == 181
     and cfg.locked == false)
 check("defaults of the new settings", cfg.style == "default" and cfg.numbers == "compact" and cfg.barHeight == 25
-    and cfg.padding == 4 and cfg.transparency == 100 and cfg.background == 100 and cfg.textPct == 100
-    and cfg.visibility == "always" and cfg.specIcon == false and cfg.classColor == true and cfg.textSize == nil)
+    and cfg.padding == 4 and cfg.transparency == 100 and cfg.background == 100 and cfg.textSize == 14
+    and cfg.listScale == 100 and cfg.visibility == "always" and cfg.specIcon == false and cfg.classColor == true and cfg.textPct == nil)
 check("zone defaults to everywhere", cfg.zone == "everywhere")
-local clamped = ns.NormalizeThreatList({ rows = 50, scale = 9, point = "nowhere", x = SECRET })
-check("legacy rows and scale migrate once to bounded dimensions", clamped.rows == nil and clamped.scale == nil
-    and clamped.width == 480 and clamped.height == 400 and clamped.textPct == 150
+local clamped = ns.NormalizeThreatList({ rows = 50, scale = 9, textPct = 150, point = "nowhere", x = SECRET })
+check("retired rows, scale and text percent are dropped, defaults apply", clamped.rows == nil and clamped.scale == nil
+    and clamped.textPct == nil and clamped.width == 240 and clamped.height == 181 and clamped.textSize == 14 and clamped.listScale == 100
     and clamped.point == "CENTER" and clamped.x == 350)
-check("normalization preserves migrated dimensions", ns.NormalizeThreatList(clamped).width == 480 and clamped.height == 400
-    and clamped.textPct == 150)
-local legacyText = ns.NormalizeThreatList({ textSize = 10 })
-check("legacy text size in px becomes Blizzard's percent in steps of 10", legacyText.textPct == 70 and legacyText.textSize == nil)
 
 -- Clamps and enums of every new setting
 local low = ns.NormalizeThreatList({ width = 1, height = 1, barHeight = 1, padding = -5, transparency = 0, background = -3,
-    textPct = 1, style = "x", numbers = 7, visibility = "never", specIcon = "yes", classColor = false })
-check("minimums: width 200, height 120, bar 15, padding 2, transparency 50, background 0, text 50", low.width == 200
-    and low.height == 120 and low.barHeight == 15 and low.padding == 2 and low.transparency == 50 and low.background == 0
-    and low.textPct == 50)
+    textSize = 1, listScale = 1, style = "x", numbers = 7, visibility = "never", specIcon = "yes", classColor = false })
+check("minimums: width 150, height 60, bar 10, padding 0, transparency 30, background 0, text 8, scale 50", low.width == 150
+    and low.height == 60 and low.barHeight == 10 and low.padding == 0 and low.transparency == 30 and low.background == 0
+    and low.textSize == 8 and low.listScale == 50)
 check("unknown enums fall back, booleans are strict", low.style == "default" and low.numbers == "compact"
     and low.visibility == "always" and low.specIcon == false and low.classColor == false)
 local high = ns.NormalizeThreatList({ width = 9999, height = 9999, barHeight = 99, padding = 99, transparency = 500,
-    background = 500, textPct = 999, style = "thin", numbers = "complete", visibility = "hidden", specIcon = true })
-check("maximums: width 600, height 400, bar 40, padding 10, transparency 100, background 100, text 150", high.width == 600
-    and high.height == 400 and high.barHeight == 40 and high.padding == 10 and high.transparency == 100
-    and high.background == 100 and high.textPct == 150)
+    background = 500, textSize = 999, listScale = 999, style = "thin", numbers = "complete", visibility = "hidden", specIcon = true })
+check("maximums: width 800, height 800, bar 80, padding 20, transparency 100, background 100, text 40, scale 200", high.width == 800
+    and high.height == 800 and high.barHeight == 80 and high.padding == 20 and high.transparency == 100
+    and high.background == 100 and high.textSize == 40 and high.listScale == 200)
 check("mode: sorted by default, interactive kept, unknown or secret fall back", cfg.mode == "sorted"
     and ns.NormalizeThreatList({ mode = "interactive" }).mode == "interactive"
     and ns.NormalizeThreatList({ mode = "x" }).mode == "sorted" and ns.NormalizeThreatList({ mode = SECRET }).mode == "sorted")
@@ -216,8 +213,8 @@ check("zone: everywhere, group and instance are kept, unknown or secret fall bac
     and ns.NormalizeThreatList({ zone = 3 }).zone == "everywhere" and ns.NormalizeThreatList({ zone = SECRET }).zone == "everywhere")
 check("valid enums are kept", high.style == "thin" and high.numbers == "complete" and high.visibility == "hidden"
     and high.specIcon == true and high.classColor == true)
-local odd = ns.NormalizeThreatList({ textPct = 84, barHeight = 20.6, style = SECRET, padding = SECRET, background = "5" })
-check("text snaps to steps of 10, others round, secret and non-numbers use defaults", odd.textPct == 80
+local odd = ns.NormalizeThreatList({ textSize = 15.6, listScale = 84, barHeight = 20.6, style = SECRET, padding = SECRET, background = "5" })
+check("scale snaps to steps of 10, others round, secret and non-numbers use defaults", odd.listScale == 80 and odd.textSize == 16
     and odd.barHeight == 21 and odd.style == "default" and odd.padding == 4 and odd.background == 100)
 
 -- Visibility logic
@@ -379,10 +376,10 @@ world.targetName = "Hogger"
 -- Visibility
 world.target = false
 ns.UpdateThreatList()
-check("no target: hidden", not list._shown)
+check("always, no target: stays shown with the last values", list._shown and shownNames() ~= "")
 world.target, world.threat = true, {}
 ns.UpdateThreatList()
-check("target without a threat list: hidden", not list._shown)
+check("always, target without a threat list: still the last values", list._shown and shownNames() ~= "")
 ns.previewWanted = function() return true end
 ns.UpdateThreatList()
 check("settings open: header only, to drag it into place", list._shown and list.title._text == "Threat list"
@@ -401,21 +398,38 @@ ns.SetThreatListTest(true)
 check("test mode uses labeled sample rows without a target", list.title._text == "Threat list demo"
     and row(1).name._text == "Ironward" and #ns.Log.Lines("safe") == 0)
 local ctl = menu.controls
-check("dialog keeps the look settings plus spec icon, class color and the buttons", ctl.style and ctl.numbers and ctl.width
-    and ctl.height and ctl.barHeight and ctl.padding and ctl.transparency and ctl.background and ctl.textPct
-    and menu.spec and menu.classColor and menu.revert and menu.reset)
-check("dialog no longer has mode, visibility, lock position and test mode (main window)", ctl.mode == nil
-    and ctl.visibility == nil and menu.lock == nil and menu.test == nil and menu._height == 488)
+check("dialog keeps the look settings plus spec icon, class color and the buttons", ctl.style and ctl.numbers and ctl.width == nil
+    and ctl.height == nil and ctl.barHeight and ctl.padding and ctl.transparency and ctl.background and ctl.textSize == nil and ctl.listScale
+    and menu.spec and menu.classColor and menu.test and menu.revert)
+check("dialog has no mode, visibility, lock position or reset (main window), but a test mode checkbox", ctl.mode == nil
+    and ctl.visibility == nil and menu.lock == nil and menu.reset == nil and menu._height == 456)
 local rowsOfDialog = 0
 for _ in pairs(ctl) do rowsOfDialog = rowsOfDialog + 1 end
-check("dialog rows: style, numbers and the six sliders plus text size", rowsOfDialog == 9, rowsOfDialog)
+check("dialog rows: style, numbers, bar height, padding, transparency, background and scale", rowsOfDialog == 7, rowsOfDialog)
 check("sliders use the client's stepper template: range, steps and a formatted value",
-    ctl.width.widget._init[2] == 200 and ctl.width.widget._init[3] == 600 and ctl.width.widget._init[4] == 400
-    and ctl.textPct.widget._init[4] == 10 and ctl.textPct.widget._init[5][5](80) == "80%"
+    ctl.barHeight.widget._init[2] == 10 and ctl.barHeight.widget._init[3] == 80 and ctl.barHeight.widget._init[4] == 70
+    and ctl.listScale.widget._init[4] == 15 and ctl.listScale.widget._init[5][5](80) == "80%"
     and ctl.padding.widget._init[5][5](4) == "4")
-ctl.textPct.widget._callback(nil, 150)
-check("larger text changes names and values live in the demo", cfg.textPct == 150 and row(1).name._textHeight == 21
-    and row(1).value._textHeight == 21)
+ns.ChangeThreatList("textSize", 21)
+check("text size in points changes names and values live in the demo", cfg.textSize == 21 and row(1).name._textHeight == 21
+    and row(1).value._textHeight == 21 and row(1).name._flags == "OUTLINE")
+ns.ChangeThreatList("fontOutline", "thick")
+check("outline thick, none and outline reach the glyphs", row(1).name._flags == "THICKOUTLINE")
+ns.ChangeThreatList("fontOutline", "none")
+check("outline none", row(1).name._flags == "")
+ns.ChangeThreatList("fontOutline", "outline")
+ns.ChangeThreatList("font", "game:Fonts\\ARIALN.TTF")
+check("a built-in font changes the face", row(1).name._font == "Fonts\\ARIALN.TTF" and row(1).value._font == "Fonts\\ARIALN.TTF")
+ns.ChangeThreatList("font", "lsm:Gone")
+check("a vanished shared font falls back to the default face", row(1).name._font ~= "lsm:Gone" and row(1).name._font ~= "Fonts\\ARIALN.TTF")
+ns.ChangeThreatList("font", "default")
+check("bad font keys normalize to default", ns.NormalizeThreatList({ font = 5 }).font == "default"
+    and ns.NormalizeThreatList({ font = SECRET }).font == "default" and ns.NormalizeThreatList({ fontOutline = "x" }).fontOutline == "outline")
+ns.ChangeThreatList("textSize", 14)
+ctl.listScale.widget._callback(nil, 150)
+check("scale scales the window and keeps its screen position", cfg.listScale == 150 and list._scale == 1.5
+    and math.abs(list._point[4] * 1.5 - cfg.x) < 1e-9)
+ctl.listScale.change(100)
 ctl.barHeight.widget._callback(nil, 40)
 ctl.padding.widget._callback(nil, 10)
 check("bar height and padding change row height and capacity live", cfg.barHeight == 40 and cfg.padding == 10
@@ -469,7 +483,7 @@ ns.RefreshThreatList()
 check("visibility hidden: open dialog still shows the list", list._shown and cfg.visibility == "hidden")
 -- Revert Changes: back to what the dialog opened with; mode, visibility and lock are not part of it
 cfg.zone, cfg.locked = "group", true
-ctl.width.change(333)
+ctl.barHeight.change(33)
 ctl.style.change("thin")
 menu.revert._OnClick(menu.revert)
 check("revert changes leaves visibility, lock and zone alone", cfg.visibility == "hidden" and cfg.zone == "group"
@@ -477,18 +491,18 @@ check("revert changes leaves visibility, lock and zone alone", cfg.visibility ==
 cfg.visibility, cfg.zone, cfg.locked = "always", "everywhere", false
 ns.RefreshThreatList()
 check("revert changes restores the values from opening", cfg.width == 240
-    and cfg.style == "default" and cfg.textPct == 100 and cfg.numbers == "compact" and cfg.barHeight == 25
+    and cfg.style == "default" and cfg.textSize == 14 and cfg.listScale == 100 and cfg.numbers == "compact" and cfg.barHeight == 25
     and cfg.classColor == true and cfg.specIcon == false)
--- Reset to default position keeps all other settings
+-- Reset position (main window button -> ns.ResetThreatListPosition) keeps all other settings
 ctl.style.change("bordered")
 cfg.point, cfg.x, cfg.y = "TOPLEFT", 10, -10
-menu.reset._OnClick(menu.reset)
-check("reset to default position moves only the window", cfg.point == "CENTER" and cfg.x == 350 and cfg.y == -100
+ns.ResetThreatListPosition()
+check("reset position moves only the window", cfg.point == "CENTER" and cfg.x == 350 and cfg.y == -100
     and cfg.style == "bordered")
 ctl.style.change("default")
-ctl.textPct.change(150)
+ns.ChangeThreatList("textSize", 21)
 check("larger text raises text height for the demo rows", row(1).name._textHeight == 21)
-ctl.textPct.change(100)
+ns.ChangeThreatList("textSize", 14)
 local synced = 0
 ns.SyncThreatListSection = function() synced = synced + 1 end
 world.combat = true
@@ -804,8 +818,8 @@ check("sorted again: container hidden, state driver removed, plain rows shown, n
 world.combat, world.target = true, false
 clearViolations()
 ns.UpdateThreatList()
-check("sorted in combat with a leftover container: the window hides and shows freely, container untouched",
-    not list._shown and #violations == 0)
+check("sorted in combat with a leftover container: no target keeps the last values, container untouched",
+    list._shown and #violations == 0)
 world.combat, world.target = false, true
 ns.RefreshThreatList()
 cfg.enabled, cfg.mode = false, "sorted"
@@ -821,9 +835,9 @@ TrisThreatDB = ns2.NormalizeDB({})
 local cfg2 = TrisThreatDB.threatList
 ns2.OpenThreatListOptions()
 local p2 = ns2.threatListOptions
-check("fallback dialog opens", p2._shown and p2.controls.width.widget._OnValueChanged and p2.controls.style.widget._OnClick)
-p2.controls.width.widget._OnValueChanged(p2.controls.width.widget, 300)
-check("fallback slider changes the setting", cfg2.width == 300 and ns2.threatList._width == 300)
+check("fallback dialog opens", p2._shown and p2.controls.padding.widget._OnValueChanged and p2.controls.style.widget._OnClick)
+p2.controls.padding.widget._OnValueChanged(p2.controls.padding.widget, 6)
+check("fallback slider changes the setting", cfg2.padding == 6)
 check("fallback button shows the option", p2.controls.style.widget._text == "Default")
 p2.controls.style.widget._OnClick()
 check("fallback button cycles the option", cfg2.style == "bordered" and p2.controls.style.widget._text == "Bordered")

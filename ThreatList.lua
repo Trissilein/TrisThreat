@@ -8,14 +8,23 @@ local secret = issecretvalue or function() return false end
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local ATLAS_BAR, ATLAS_TANK = "UI-HUD-CoolDownManager-Bar", "roleicon-tiny-tank"
 local WIDTH, ROW_H, ROW_GAP, DEFAULT_HEIGHT, DEFAULT_TEXT = 240, 25, 4, 181, 14
--- Ranges follow Blizzard's damage meter Edit Mode settings (EditModeSettingDisplayInfo.lua); the same table clamps the
--- saved values and drives the sliders.
-local RANGE = { width = { 200, 600 }, height = { 120, 400 }, barHeight = { 15, 40 }, padding = { 2, 10 },
-    transparency = { 50, 100 }, background = { 0, 100 }, textPct = { 50, 150 } }
+-- Wider than Blizzard's damage meter Edit Mode ranges; the same table clamps the saved values and drives the sliders.
+-- textSize: font size in points; listScale: the whole list in percent (frame scale).
+local RANGE = { width = { 150, 800 }, height = { 60, 800 }, barHeight = { 10, 80 }, padding = { 0, 20 },
+    transparency = { 30, 100 }, background = { 0, 100 }, textSize = { 8, 40 }, listScale = { 50, 200 } }
 local STYLES = { default = { header = 32 }, bordered = { header = 32, border = true }, thin = { header = 22 } }
 local NUMBERS = { compact = true, complete = true }
 local VISIBILITY = { always = true, combat = true, hidden = true }
 local MODES = { sorted = true, interactive = true }
+local OUTLINES = { none = "", outline = "OUTLINE", thick = "THICKOUTLINE" }
+-- Fonts every client ships; "default" keeps the look of the game's number font. LibSharedMedia fonts join the list.
+ns.THREATLIST_FONTS = {
+    { key = "default", text = "Default" },
+    { key = "game:Fonts\\FRIZQT__.TTF", text = "Friz Quadrata" },
+    { key = "game:Fonts\\ARIALN.TTF", text = "Arial Narrow" },
+    { key = "game:Fonts\\skurri.ttf", text = "Skurri" },
+    { key = "game:Fonts\\MORPHEUS.ttf", text = "Morpheus" },
+}
 local ZONES = { everywhere = true, group = true, instance = true }
 local INSTANCE_KINDS = { party = true, raid = true, scenario = true }
 local POINTS = { TOPLEFT = true, TOP = true, TOPRIGHT = true, LEFT = true, CENTER = true, RIGHT = true,
@@ -45,23 +54,18 @@ function ns.NormalizeThreatList(cfg)
     cfg = type(cfg) == "table" and cfg or {}
     cfg.enabled = cfg.enabled == true
     cfg.locked = cfg.locked == true
-    -- Legacy rows/scale/textSize (px) migrate once into width, height and textPct.
-    local oldScale = number(cfg.scale, 1, 0.5, 2)
-    local oldRows = round(number(cfg.rows, 5, 3, 10))
-    local oldHeight = (32 + oldRows * (ROW_H + ROW_GAP) + 4) * oldScale
-    local oldText = number(cfg.textSize, DEFAULT_TEXT * oldScale, 1, 1000)
-    cfg.width = cfg.width or WIDTH * oldScale
-    cfg.height = cfg.height or oldHeight
-    cfg.textPct = cfg.textPct or oldText / DEFAULT_TEXT * 100
     ranged(cfg, "width", WIDTH)
     ranged(cfg, "height", DEFAULT_HEIGHT)
     ranged(cfg, "barHeight", ROW_H)
     ranged(cfg, "padding", ROW_GAP)
     ranged(cfg, "transparency", 100)
     ranged(cfg, "background", 100)
-    ranged(cfg, "textPct", 100)
-    cfg.textPct = round(cfg.textPct / 10) * 10 -- Blizzard's step
-    cfg.rows, cfg.scale, cfg.textSize = nil, nil, nil
+    ranged(cfg, "textSize", DEFAULT_TEXT)
+    ranged(cfg, "listScale", 100)
+    cfg.listScale = round(cfg.listScale / 10) * 10
+    cfg.rows, cfg.scale, cfg.textPct = nil, nil, nil -- retired settings
+    cfg.fontOutline = choice(cfg.fontOutline, OUTLINES, "outline")
+    if secret(cfg.font) or type(cfg.font) ~= "string" or cfg.font == "" or #cfg.font > 200 then cfg.font = "default" end
     cfg.style = choice(cfg.style, STYLES, "default")
     cfg.numbers = choice(cfg.numbers, NUMBERS, "compact")
     cfg.visibility = choice(cfg.visibility, VISIBILITY, "always")
@@ -213,14 +217,27 @@ local function place()
     local c = config()
     local locked = lockdown()
     if host and locked and c.mode == "interactive" then return end -- applied by the refresh after combat
+    local scale = c.listScale / 100
+    local x, y = c.x / scale, c.y / scale -- saved in UIParent units, anchors count in the frame's own
+    frame:SetScale(scale)
     frame:SetSize(c.width, c.height)
     frame:ClearAllPoints()
-    frame:SetPoint(c.point, UIParent, c.point, c.x, c.y)
+    frame:SetPoint(c.point, UIParent, c.point, x, y)
     if host and not locked then
+        host:SetScale(scale)
         host:SetSize(c.width, c.height)
         host:ClearAllPoints()
-        host:SetPoint(c.point, UIParent, c.point, c.x, c.y)
+        host:SetPoint(c.point, UIParent, c.point, x, y)
     end
+end
+
+-- "Reset position" in the main window: only the window's place goes back to the default; every other setting stays.
+function ns.ResetThreatListPosition()
+    local c = config()
+    if not c then return end
+    local defaults = ns.NormalizeThreatList(nil)
+    c.point, c.x, c.y = defaults.point, defaults.x, defaults.y
+    if frame then place() end
 end
 
 -- Container visibility. Out of combat: shown/hidden directly, or by the state driver for visibility "In Combat".
@@ -272,7 +289,10 @@ local function stopInteraction()
         c.height = math.floor(frame:GetHeight() + 0.5)
     end
     local left, top = frame:GetLeft(), frame:GetTop()
-    if left and top then c.point, c.x, c.y = "TOPLEFT", left, top - UIParent:GetHeight() end
+    if left and top then
+        local scale = c.listScale / 100
+        c.point, c.x, c.y = "TOPLEFT", left * scale, top * scale - UIParent:GetHeight()
+    end
     place()
     if resizing then syncControls() end
     if host and not lockdown() then ns.UpdateThreatList() end -- the rows rejoin the window (hidden while it moved)
@@ -385,20 +405,18 @@ local function newRow(i, secure)
     row.icon:SetPoint("LEFT")
     row.bar = CreateFrame("StatusBar", nil, row)
     row.bar:SetPoint("LEFT", row.icon, "RIGHT", 0, 0)
-    row.bar:SetPoint("TOP", row, "TOP", 0, -1)
-    row.bar:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 1)
+    row.bar:SetPoint("TOP", row, "TOP", 0, 0) -- the bar fills the row: the gap between bars is exactly the padding
+    row.bar:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 0)
     row.bar:SetMinMaxValues(0, 100)
     row.bar:SetStatusBarTexture(WHITE)
     if ns.HasAtlas(ATLAS_BAR) then row.bar:GetStatusBarTexture():SetAtlas(ATLAS_BAR, false) end
     local shadow = row.bar:CreateTexture(nil, "BACKGROUND")
-    shadow:SetPoint("TOPLEFT", -2, 2)
-    shadow:SetPoint("BOTTOMRIGHT", 2, -2)
     ns.SetArt(shadow, "ui-damagemeters-bar-shadowbg", WHITE, 0, 0, 0, 0.5)
+    row.halo = { shadow }
     if ns.HasAtlas("ui-damagemeters-bar-shadowedge") then
         local edge = row.bar:CreateTexture(nil, "OVERLAY")
         edge:SetAtlas("ui-damagemeters-bar-shadowedge", false)
-        edge:SetPoint("TOPLEFT", -2, 2)
-        edge:SetPoint("BOTTOMRIGHT", 2, -2)
+        row.halo[2] = edge
     end
     row.value = row.bar:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
     row.value:SetPoint("RIGHT", -3, 0)
@@ -487,9 +505,40 @@ local function fillRow(row, e, readable, rank)
 end
 
 -- Re-render the glyphs at the new size; SetTextHeight only stretches the 100 % bitmap and turns blurry.
-local function fontSize(fs, px)
-    local font, _, flags = fs:GetFont()
-    if font then fs:SetFont(font, px, flags or "") else fs:SetTextHeight(px) end
+-- Font file of a saved font key; nil = the game's number font. A shared font that vanished reads as the default.
+function ns.ThreatListFontPath(key)
+    local path = type(key) == "string" and key:match("^game:(.+)$")
+    if path then return path end
+    local name = type(key) == "string" and key:match("^lsm:(.+)$")
+    local lib = name and ns.SharedMedia and ns.SharedMedia()
+    if lib and lib.Fetch then
+        local ok, file = pcall(lib.Fetch, lib, "font", name, true)
+        if ok and type(file) == "string" and file ~= "" then return file end
+    end
+end
+
+-- Names of the registered shared fonts, sorted by the library; empty without it.
+function ns.ThreatListSharedFonts()
+    local names, lib = {}, ns.SharedMedia and ns.SharedMedia()
+    if not (lib and lib.List) then return names end
+    local ok, list = pcall(lib.List, lib, "font")
+    if ok and type(list) == "table" then
+        for _, name in ipairs(list) do if type(name) == "string" and name ~= "" then names[#names + 1] = name end end
+    end
+    return names
+end
+
+local function baseFont()
+    local font = _G.NumberFontNormal and NumberFontNormal:GetFont()
+    return font or STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+end
+
+-- Re-render the glyphs with the chosen face, outline and size; SetTextHeight only stretches the bitmap.
+local function applyFont(fs, c)
+    local flags = OUTLINES[c.fontOutline] or ""
+    local path = ns.ThreatListFontPath(c.font)
+    if path and fs:SetFont(path, c.textSize, flags) ~= false then return end
+    if fs:SetFont(baseFont(), c.textSize, flags) == false then fs:SetTextHeight(c.textSize) end
 end
 
 -- Out of combat (or sorted mode): lay the rows out and fill them in the order of `entries`. Interactive rows are also
@@ -500,9 +549,9 @@ render = function(entries, readable)
     if secure and lockdown() then return end
     local pool, parent = secure and frame.secureRows or frame.rows, secure and host or frame
     local header = STYLES[c.style].header
-    local textPx = round(DEFAULT_TEXT * c.textPct / 100)
+    local textPx = c.textSize
     local rowHeight, gap = c.barHeight, c.padding
-    local layoutKey = rowHeight .. ":" .. gap .. ":" .. header .. ":" .. textPx
+    local layoutKey = rowHeight .. ":" .. gap .. ":" .. header .. ":" .. textPx .. ":" .. c.font .. ":" .. c.fontOutline
     local capacity = math.max(0, math.floor((frame:GetHeight() - header - 4) / (rowHeight + gap)))
     local shown = math.min(#entries, capacity)
     for i = 1, shown do
@@ -514,10 +563,16 @@ render = function(entries, readable)
             row:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, -(header + 2 + (i - 1) * (rowHeight + gap)))
             row:SetPoint("RIGHT", parent, "RIGHT", -1, 0)
             row.icon:SetSize(rowHeight, rowHeight)
-            fontSize(row.name, textPx)
-            fontSize(row.value, textPx)
+            local halo = math.min(2, gap / 2) -- shadow and edge stay inside the gap, so bars can touch
+            for _, t in ipairs(row.halo) do
+                t:ClearAllPoints()
+                t:SetPoint("TOPLEFT", -halo, halo)
+                t:SetPoint("BOTTOMRIGHT", halo, -halo)
+            end
+            applyFont(row.name, c)
+            applyFont(row.value, c)
             if row.rank then
-                fontSize(row.rank, textPx)
+                applyFont(row.rank, c)
                 row.rank:SetWidth(round(textPx * 1.6))
             end
         end
@@ -645,6 +700,15 @@ function ns.UpdateThreatList()
         end
     end
     local noRows = #entries == 0 or (frozen and not (frame.secureRows and frame.secureRows[1] and frame.secureRows[1].active))
+    -- Visibility "Always": an empty list keeps the last values (or an empty window), so the window can be moved.
+    if noRows and not forced and visible and c.enabled and c.visibility == "always" then
+        if renderedEntries and #renderedEntries > 0 and renderedEntries ~= samples then
+            frame:Show()
+            setHost(true, forced)
+            return
+        end
+        entries, noRows = {}, false
+    end
     if (noRows and not forced) or not visible then
         if prepare and #entries > 0 then render(entries, readable) end
         frame:Hide()
@@ -684,17 +748,32 @@ local SETTINGS = {
         { "thin", DM .. "STYLE_THIN", "Thin" } } },
     { key = "numbers", menu = true, name = { DM .. "NUMBERS", "Numbers" }, options = {
         { "compact", DM .. "NUMBERS_COMPACT", "Compact" }, { "complete", DM .. "NUMBERS_COMPLETE", "Complete" } } },
-    { key = "width", name = { DM .. "FRAME_WIDTH", "Frame Width" } },
-    { key = "height", name = { DM .. "FRAME_HEIGHT", "Frame Height" } },
+    -- width and height: the window's grip resizes the list, no sliders
     { key = "barHeight", name = { DM .. "BAR_HEIGHT", "Bar Height" } },
     { key = "padding", name = { DM .. "PADDING", "Padding" } },
     { key = "transparency", percent = true, name = { DM .. "TRANSPARENCY", "Transparency" } },
     { key = "background", percent = true, name = { DM .. "BACKGROUND", "Background" } },
-    { key = "textPct", percent = true, step = 10, name = { DM .. "TEXT_SIZE", "Text Size" } },
+    { key = "listScale", percent = true, step = 10, name = { nil, "Scale" } },
 }
-local SNAPSHOT = { "style", "numbers", "width", "height", "barHeight", "padding", "transparency", "background", "textPct",
+local SNAPSHOT = { "style", "numbers", "width", "height", "barHeight", "padding", "transparency", "background", "listScale",
     "specIcon", "classColor", "point", "x", "y" }
 local snapshot, syncing
+
+-- Hover help for the dialog's controls that need a word (the plain sliders and menus are self-explanatory). The helper
+-- lives in Options.lua; the list itself works without it.
+local TIPS = {
+    numbers = "Compact shows whole percents. Complete adds a decimal and the gap to the holder.",
+    transparency = "Fades the whole list, text included.",
+    test = "Shows demo rows so you can set up the list without a target.",
+    listScale = "Makes the whole list larger or smaller, text included.",
+    background = "Fades only the list's background.",
+    specIcon = "Shows each player's specialization icon instead of the class icon.",
+    classColor = "Colors the bars by class.",
+    revert = "Undoes the changes made since this dialog opened.",
+}
+local function tip(widget, title, line)
+    if ns.AddTooltip and widget and line then ns.AddTooltip(widget, title, line) end
+end
 
 -- Every change lands here (dialog, and the mode dropdown of the main window): save, then one refresh applies it to the
 -- live list (demo rows included).
@@ -798,6 +877,7 @@ ns.ChangeThreatList = change
 function ns.ThreatListTesting() return testMode end
 function ns.SetThreatListTest(on)
     testMode = on == true and not lockdown()
+    if popup then syncControls() end
     ns.RefreshThreatList()
 end
 
@@ -819,13 +899,14 @@ syncControls = function()
     syncing = true
     popup.spec:SetChecked(c.specIcon)
     popup.classColor:SetChecked(c.classColor)
+    popup.test:SetChecked(testMode)
     for _, def in ipairs(SETTINGS) do popup.controls[def.key].sync(c[def.key]) end
     syncing = false
 end
 
 local function buildPopup()
     popup = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
-    popup:SetSize(DIALOG_W, 488)
+    popup:SetSize(DIALOG_W, 456)
     popup:SetClampedToScreen(true)
     popup:SetFrameStrata("DIALOG")
     popup:EnableMouse(true)
@@ -840,7 +921,7 @@ local function buildPopup()
     end
     local heading = popup:CreateFontString(nil, "OVERLAY", _G.GameFontHighlightLarge and "GameFontHighlightLarge" or "GameFontNormal")
     heading:SetPoint("TOP", 0, -15)
-    heading:SetText(L["Threat list options"])
+    heading:SetText(L["Threat list appearance"])
     local close = CreateFrame("Button", nil, popup, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", 0, 0)
     close:SetScript("OnClick", function() popup:Hide() end)
@@ -852,35 +933,30 @@ local function buildPopup()
         row:SetPoint("TOPLEFT", 25, y)
         local label = makeLabel(row, text(def.name[1], def.name[2]))
         popup.controls[def.key] = def.menu and makeMenu(row, def, label) or makeSlider(row, def, label)
+        tip(popup.controls[def.key].widget, text(def.name[1], def.name[2]), TIPS[def.key])
         y = y - STEP
     end
     popup.spec = makeCheck(popup, text(DM .. "SHOW_SPEC_ICON", "Show Spec Icon"), 20, y, function(self)
         change("specIcon", not not self:GetChecked())
     end)
+    tip(popup.spec, text(DM .. "SHOW_SPEC_ICON", "Show Spec Icon"), TIPS.specIcon)
     popup.classColor = makeCheck(popup, text(DM .. "SHOW_CLASS_COLOR", "Show Class Color"), 190, y, function(self)
         change("classColor", not not self:GetChecked())
     end)
-    y = y - STEP - 8
+    tip(popup.classColor, text(DM .. "SHOW_CLASS_COLOR", "Show Class Color"), TIPS.classColor)
+    y = y - STEP + 4
+    popup.test = makeCheck(popup, L["Test mode"], 20, y, function(self) ns.SetThreatListTest(not not self:GetChecked()) end)
+    tip(popup.test, L["Test mode"], TIPS.test)
+    y = y - STEP - 4
     popup.revert = CreateFrame("Button", nil, popup, "UIPanelButtonTemplate")
     popup.revert:SetSize(220, 28)
     popup.revert:SetPoint("TOP", 0, y)
     popup.revert:SetText(text("HUD_EDIT_MODE_REVERT_CHANGES", "Revert Changes"))
+    tip(popup.revert, text("HUD_EDIT_MODE_REVERT_CHANGES", "Revert Changes"), TIPS.revert)
     popup.revert:SetScript("OnClick", function()
         local c = config()
         for key, value in pairs(snapshot or {}) do c[key] = value end
         ns.RefreshThreatList()
-    end)
-    popup.reset = CreateFrame("Button", nil, popup, "UIPanelButtonTemplate")
-    popup.reset:SetSize(220, 28)
-    popup.reset:SetPoint("TOP", 0, y - 32)
-    popup.reset:SetText(L["Reset To Default Position"])
-    local fs = popup.reset.GetFontString and popup.reset:GetFontString()
-    if type(fs) == "table" then fs:SetTextColor(1, 0.3, 0.3) end
-    popup.reset:SetScript("OnClick", function()
-        local c = config()
-        local defaults = ns.NormalizeThreatList(nil)
-        c.point, c.x, c.y = defaults.point, defaults.x, defaults.y
-        place()
     end)
     popup:SetScript("OnHide", function() ns.RefreshThreatList() end)
     ns.threatListOptions = popup

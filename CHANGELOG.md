@@ -1,5 +1,30 @@
 # TrisThreat
 
+## 0.4.2
+
+### Added
+
+- Arrow settings (both groups) gain **Left arrow** and **Right arrow** sliders to move each arrow sideways by hand (slider left = arrow left) when another addon's level badge or icon still covers it.
+- **My target**: your current target gets arrows left and right of its health bar and a larger nameplate (default 1.3, 1.0 to 2.0), for every role, tanks included. It has its own arrow look (default gold, dark outline) and is off by default; switch it on in the Threat Bar section under **Indicators > My target**.
+- **Safe enemy** (the enemy a group tank holds with a clear lead while your threat is low; not for tanks) can be marked by a glow, by arrows with their own look (default cyan) and by a larger nameplate (default 1.5, 1.0 to 2.0). The nameplate returns to its normal size when the enemy is no longer safe or the plate goes away. If the safe enemy is also your target, the larger size wins and the target's arrows are shown.
+- Glow setting **Softness**: low values keep the glow bright almost to a hard edge, high values fade it over the whole reach (the glow was always at the softest setting).
+- `/trist` opens the settings (`/tt` still works where the game does not claim it: in chat it whispers your target). The other commands are `/trist log`, `/trist safe`, `/trist dump` and `/trist probe`.
+- Glow settings Length (adds up to 40 px to each end, or removes up to 40 px, never less than the two end caps), X and Y (move the glow up to 40 px in any direction).
+
+### Changed
+
+- The arrows move outward past anything else beside the health bar (elite icon, level badge, threat element, raid marker, other addons' icons), keeping the Distance setting from the outermost one.
+- The ManaGo pull warning text now reads "<healer> OOM" (up to three class-colored names, "HEALER OOM" when no name is readable) and pulses: it swells slightly and brightens about twice a second while it is shown, so it catches the eye.
+- The ManaGo warning sound menu stays open after you pick a sound, so you can try several; a click elsewhere closes it.
+- The group "Safe glow" in the Threat Bar section is now **Indicators**, built from nested accordions: two groups, **My target** and **Safe enemy**, each a header bar (+/-) with its own on/off switch. A group lists its indicators the same way (Glow, Arrows, Scale), each with a switch in its header and its settings below when opened. One group is open at a time, and one indicator per group. The settings window's preview shows the open group's marks. The old "Safe target glow" checkbox is the Glow switch; Color, Reach and Strength moved into Glow's settings.
+- The glow stays on the nameplate's health bar: exactly the bar's width, starting at its top edge so it never shows through the bar's empty track, and it no longer follows the threat element.
+- New default glow color: cyan, which stays visible on green health bars. A glow color you chose before stays as it is.
+- Shorter, clearer tooltips; contradictory texts fixed.
+- The glow now only marks the enemy that is safe to attack (and the Arrows follow the same rule). The extra glow that lit every enemy you are on the threat list of, stronger the lower your threat, is gone. The threat element still grows on enemies worth attacking or picking up.
+- Threat list appearance: much wider ranges (bars 10-80, padding 0-20; the window itself can be dragged up to 800 x 800). The Frame Width and Frame Height sliders are gone, the drag handle in the corner does that. The list text now has its own settings in the Threat list section of the settings window: **Font** (the game's fonts plus every LibSharedMedia font), **Outline** (None, Outline, Thick Outline) and **Text size** in points (8-40) instead of a percentage. A new **Scale** slider (50-200 %) resizes the whole list. The dialog has a **Test mode** checkbox, so the demo rows can be switched off there. Your old text percentage is reset to 14 points. Padding 0 now really closes the gap between the bars (the bars used to keep a 2 px margin inside their row, so the default look is slightly tighter).
+- Threat list: with Visibility "Always" the window no longer disappears when there is nothing to show (no target, no threat list). It keeps the last values, so you can still move it.
+- Threat list: "Show in" says "Group only" like the Threat Bar's "Show". **Reset position** moved from the Appearance dialog to the Threat list section of the settings window and moves only the list back to its default place.
+
 ## 0.4.1
 
 ### Added
@@ -17,6 +42,7 @@
 - The empty grey "Select character" placeholder bubble now appears only while the settings window is open; with no bubble and the settings closed, ManaGo shows nothing. Add the first bubble in the settings.
 - ManaGo bubbles of players who left the group disappear. A bubble you moved, resized or docked from an auto healer is forgotten when that healer leaves; a character you picked by hand is only hidden and comes back when they rejoin. While the settings window is open such bubbles stay visible in grey so you can still edit or remove them.
 - ManaGo no longer puts a bubble on you by default. Your group's healers appear automatically (healers first). Every bubble, including the first, can be removed with the x; the x is hidden only on the last bubble when nothing else is shown. With no bubble at all, a grey "Select character" placeholder bubble stays so you can add one again. Bubbles you already saved are kept, and Reset ManaGo returns to the new defaults.
+- Left-click a ManaGo bubble to tell the group the healer's mana state (instance chat, raid or party), with a line that gets more dramatic the lower it is: "all good" from 75 %, "still fine" from 50 %, "careful" from 35 %, then "getting low", "running dry", "almost OOM" and finally "is OOM!!!". The new ManaGo setting **Chat language** (English by default, or Deutsch) picks the language of that line, independent of the game language. When the mana value is protected (group member in combat) it cannot go into a chat line, so a plain click announces "keep an eye on <name>'s mana", Shift-click "getting low" and Ctrl-click "OOM" (you pick by looking at the bubble) as a random joke line (10 / 6 / 6 per language, never the same twice in a row), and the line never claims a state it cannot read; "Healer" replaces the name when it is not readable. Dragging a bubble is not a click, and the line is sent at most once every 5 seconds. Without a group, a click only prints the line in your own chat window, so you can try the jokes (and Shift/Ctrl) alone.
 - ManaGo lock now also locks the position: a locked bubble cannot be dragged. Clicking the name to pick a character still works, and right-click or the lock icon unlocks.
 - ManaGo low-mana alarm now fires once when mana drops below the alarm threshold, 25 % by default (the bubble colors are unchanged), and re-arms when mana is 2 % above it. It also fires again when you pull while a shown bubble is below the threshold, in addition to the alarm at the end of combat.
 

@@ -24,13 +24,36 @@ ns.defaults = {
     glowReach = 40,      -- glow size outwards from the bar, in px (10..80)
     glowStrength = 90,   -- glow brightness at the bar, percent (10..100)
     glowFeather = 100,   -- softness: 100 = fades over the whole reach, low = bright almost to a hard edge (5..100)
-    safeGlow = true,     -- green halo on each tank's target while your threat is low (non-tanks only)
-    safeGlowColor = { 0.18, 0.85, 0.30 },
+    glowLength = 0,      -- extra px added to (or removed from) each end of the glow (-40..40)
+    glowX = 0,           -- glow offset to the right, in px (-40..40)
+    glowY = 0,           -- glow offset upwards, in px (-40..40)
+    safeGlow = true,     -- Glow indicator: halo on each tank's target while your threat is low (non-tanks only)
+    safeGlowColor = { 0.2, 0.85, 1.0 }, -- cyan: stays visible on green health bars
+    safeMark = true,     -- "Safe enemy" group switch: Glow, Arrows and Scale below only act while it is on
+    arrows = false,      -- Arrows indicator of the safe enemy: two arrows beside the bar, same condition as the glow
+    arrowColor = { 0.2, 0.85, 1.0 }, -- cyan like the glow, so they differ from the target's arrows
+    arrowScale = 1,      -- 0.5..2 in steps of 0.1 (base 20 px)
+    arrowGap = 4,        -- px between the bar's edge and the arrow (-10..30)
+    arrowY = 0,          -- arrow offset upwards, in px (-20..20)
+    arrowLeftX = 0,      -- px the left arrow moves sideways (negative = left), for badges the auto-detection misses (-80..30)
+    arrowRightX = 0,     -- px the right arrow moves sideways (positive = right) (-30..80)
+    scaleUp = false,     -- Scale indicator: the safe enemy's nameplate grows, same condition as the glow
+    scaleMax = 1.5,      -- nameplate scale of the safe enemy (1..2 in steps of 0.1)
+    targetMark = false,  -- "My target" group switch: your current target gets arrows and/or a larger nameplate (any role)
+    targetArrows = true, -- arrows beside the target's bar (own look, same ranges as the safe enemy's arrows)
+    targetArrowColor = { 1, 0.82, 0 },
+    targetArrowScale = 1,
+    targetArrowGap = 4,
+    targetArrowY = 0,
+    targetArrowLeftX = 0,
+    targetArrowRightX = 0,
+    targetScaleUp = true, -- the target's nameplate grows
+    targetScale = 1.3,   -- nameplate scale of the target (1..2 in steps of 0.1)
     safeTankGUID = nil,  -- optional per-group override for safe-target heuristics
     showInGroup = true,
     showSolo = true,
     hideTrivial = true,
-    debugLog = false,    -- diagnostic log (safe-glow decisions, /tt safe, /tt dump) in the TrisLogs file; off by default, /tt log toggles
+    debugLog = false,    -- diagnostic log (safe-glow decisions, /trist safe, /trist dump) in the TrisLogs file; off by default, /trist log toggles
     minimap = { hide = false },
 }
 
@@ -44,7 +67,7 @@ local function clamp(value, low, high, fallback)
     return math.max(low, math.min(high, value))
 end
 
--- Diagnostic log line, only while the log is on (/tt log) (LogStore.lua, saved by the TrisLogs addon).
+-- Diagnostic log line, only while the log is on (/trist log) (LogStore.lua, saved by the TrisLogs addon).
 function ns.DebugLog(stream, text)
     if ns.Log and TrisThreatDB and TrisThreatDB.debugLog == true then ns.Log.Add(stream, text) end
 end
@@ -65,7 +88,7 @@ function ns.NormalizeDB(db)
     db.mode = DISPLAY_MODES[db.mode] and db.mode or d.mode
     db.side = SIDES[db.side] and db.side or d.side
     db.threatScale = db.threatScale == "relative" and "relative" or d.threatScale
-    for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeGlow", "colorBar", "hideTrivial", "debugLog" }) do
+    for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeGlow", "safeMark", "arrows", "scaleUp", "targetMark", "targetArrows", "targetScaleUp", "colorBar", "hideTrivial", "debugLog" }) do
         if db[key] == nil then db[key] = d[key] end
         db[key] = db[key] == true
     end
@@ -77,7 +100,22 @@ function ns.NormalizeDB(db)
         clamp(safeColor[2], 0, 1, d.safeGlowColor[2]),
         clamp(safeColor[3], 0, 1, d.safeGlowColor[3]),
     }
+    for _, p in ipairs({ "arrow", "targetArrow" }) do -- the safe enemy's arrows and the target's arrows
+        local color = type(db[p .. "Color"]) == "table" and db[p .. "Color"] or d[p .. "Color"]
+        local dc = d[p .. "Color"]
+        db[p .. "Color"] = { clamp(color[1], 0, 1, dc[1]), clamp(color[2], 0, 1, dc[2]), clamp(color[3], 0, 1, dc[3]) }
+        db[p .. "Scale"] = math.floor(clamp(db[p .. "Scale"], 0.5, 2, d[p .. "Scale"]) * 10 + 0.5) / 10
+        db[p .. "Gap"] = math.floor(clamp(db[p .. "Gap"], -10, 30, d[p .. "Gap"]) + 0.5)
+        db[p .. "Y"] = math.floor(clamp(db[p .. "Y"], -20, 20, d[p .. "Y"]) + 0.5)
+        db[p .. "LeftX"] = math.floor(clamp(db[p .. "LeftX"], -80, 30, d[p .. "LeftX"]) + 0.5)
+        db[p .. "RightX"] = math.floor(clamp(db[p .. "RightX"], -30, 80, d[p .. "RightX"]) + 0.5)
+    end
+    db.scaleMax = math.floor(clamp(db.scaleMax, 1, 2, d.scaleMax) * 10 + 0.5) / 10
+    db.targetScale = math.floor(clamp(db.targetScale, 1, 2, d.targetScale) * 10 + 0.5) / 10
     db.glowReach = math.floor(clamp(db.glowReach, 10, 80, d.glowReach) + 0.5)
+    db.glowLength = math.floor(clamp(db.glowLength, -40, 40, d.glowLength) + 0.5)
+    db.glowX = math.floor(clamp(db.glowX, -40, 40, d.glowX) + 0.5)
+    db.glowY = math.floor(clamp(db.glowY, -40, 40, d.glowY) + 0.5)
     db.glowWidth, db.glowOffset = nil, nil -- retired sliders: a stale value narrowed/lowered the glow off the name
     db.glowStrength = math.floor(clamp(db.glowStrength, 10, 100, d.glowStrength) + 0.5)
     db.glowFeather = math.floor(clamp(db.glowFeather, 5, 100, d.glowFeather) + 0.5)

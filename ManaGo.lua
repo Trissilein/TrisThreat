@@ -64,6 +64,8 @@ local function sharedMedia()
     if ok and type(lib) == "table" then return lib end
 end
 
+ns.SharedMedia = sharedMedia -- the threat list reads shared fonts through it
+
 -- Names of the registered shared sounds (sorted by the library); empty without the library. The library's own
 -- silent "None" entry is left out, the built-in None covers it.
 function ns.GetManaGoSharedSounds()
@@ -306,6 +308,7 @@ function ns.NormalizeManaGo(cfg)
     cfg.alarmBelow = alarmLevel(cfg)
     cfg.speakPull = cfg.speakPull == true
     cfg.pullText = cfg.pullText ~= false
+    cfg.callLang = cfg.callLang == "de" and "de" or "en" -- language of the line a bubble click sends to the group
     cfg.warnChannel = CHANNEL_BY_KEY[cfg.warnChannel] and cfg.warnChannel or "Master"
     cfg.warnVolume = math.floor(number(cfg.warnVolume, 100, 0, 100) + 0.5)
     cfg.pendingSelf = nil -- old start-bubble-on-the-player marker; saved lights stay as they are
@@ -552,7 +555,7 @@ function ns.CreateManaGoWidget(parent)
     f.name:SetWordWrap(false)
     f.name:SetShadowColor(0, 0, 0, 1)
     f.name:SetShadowOffset(1, -1)
-    tip(f.nameButton, "Choose character")
+    tip(f.nameButton, "Choose the character for this bubble")
 
     -- Low-mana warning. flash: three quick pulses, played by Lua when it can read the value (see updatePower).
     -- pulse: looping pulse inside a frame whose alpha updatePower sets from the step curve when the value is protected.
@@ -601,10 +604,10 @@ function ns.CreateManaGoWidget(parent)
     f.controls = c
     f.plus = capsule(c, CELL.plus, "Add bubble")
     f.close = capsule(c, CELL.close, "Remove bubble")
-    f.grip = capsule(c, CELL.grip, "Resize")
-    f.lockIcon = capsule(c, CELL.lock, "Locked: right-click to unlock")
-    f.dockBar = capsule(c, CELL.bar, "Bar position", { 0.45, 0.7, 1 })
-    f.dockName = capsule(c, CELL.name, "Name position", { 1, 0.86, 0.5 })
+    f.grip = capsule(c, CELL.grip, "Drag to resize")
+    f.lockIcon = capsule(c, CELL.lock, "Locked. Click to unlock.")
+    f.dockBar = capsule(c, CELL.bar, "Click to move the bar to the next side", { 0.45, 0.7, 1 })
+    f.dockName = capsule(c, CELL.name, "Click to move the name to the next side", { 1, 0.86, 0.5 })
     return f
 end
 
@@ -771,7 +774,7 @@ local function colored(name, class)
     return string.format("|cff%02x%02x%02x%s|r", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), name)
 end
 
--- Big centered warning near the top of the screen: "HEALER LOW ON MANA: Name" (class-colored names, up to three),
+-- Big centered warning near the top of the screen: "Name OOM" (class-colored names, up to three; "HEALER OOM" when none is readable),
 -- holds, fades out and hides itself. lows = list of { name, class }.
 function ns.ShowManaGoWarning(lows)
     local f = WARN.frame
@@ -792,19 +795,26 @@ function ns.ShowManaGoWarning(lows)
     for _, low in ipairs(lows) do
         if #names < 3 and readableName(low.name) then names[#names + 1] = colored(low.name, low.class) end
     end
-    local line = text("HEALER LOW ON MANA")
-    if #names > 0 then line = line .. ": " .. table.concat(names, ", ") end
+    local line = #names > 0 and (table.concat(names, ", ") .. " " .. text("OOM")) or text("HEALER OOM")
     f.text:SetText(line)
     WARN.age = 0
     f:SetAlpha(1)
+    f:SetScale(1)
     f:Show()
     f:SetScript("OnUpdate", function(self, elapsed)
         WARN.age = WARN.age + (elapsed or 0)
         if WARN.age >= WARN.hold + WARN.fade then
             self:SetScript("OnUpdate", nil)
+            self:SetScale(1)
             self:Hide()
         elseif WARN.age > WARN.hold then
+            self:SetScale(1)
             self:SetAlpha(1 - (WARN.age - WARN.hold) / WARN.fade)
+        else
+            -- A beat while it holds (the eye catches change, not text): the line swells and brightens ~2x a second.
+            local beat = 0.5 - 0.5 * math.cos(WARN.age * 2 * math.pi * 2)
+            self:SetScale(1 + 0.12 * beat)
+            self.text:SetTextColor(1, 0.25 + 0.5 * beat, 0.2 + 0.4 * beat)
         end
     end)
 end
@@ -1057,13 +1067,100 @@ local function beginSize(f)
     end)
 end
 
+-- Click on a bubble: tell the group the healer's mana state (instance chat, raid or party; solo it only prints in your own chat window, as a test), with a line
+-- that gets more dramatic the lower it is. At most one line per 5 s. percent = mana 0..1 when readable. A protected value
+-- (group member in combat or an instance, the usual case) cannot go into a chat line: then the click says what you pick by
+-- looking at the bubble: plain = "mana needs watching", Shift = "getting low", Ctrl = "OOM". All lines are for the group, not the healer.
+local CALLS = { -- from this mana % up; { en, de }
+    { 75, "%s has %d%% mana - all good.", "%s hat %d%% Mana - alles gut." },
+    { 50, "%s has %d%% mana - still fine.", "%s hat %d%% Mana - noch in Ordnung." },
+    { 35, "%s has %d%% mana - careful.", "%s hat %d%% Mana - Vorsicht." },
+    { 20, "%s has %d%% mana - getting low!", "%s hat %d%% Mana - wird knapp!" },
+    { 10, "%s has %d%% mana - running dry!!", "%s hat %d%% Mana - gleich leer!!" },
+    { 1, "%s has only %d%% mana - almost OOM!!!", "%s hat nur noch %d%% Mana - gleich OOM!!!" },
+}
+-- The chat line goes to other players, so its language is its own setting (cfg.callLang, English by default), not the game's.
+-- A protected value says what you picked by looking at the bubble, as a random line from a pool (never the same one twice in a row).
+local PICKED = {
+    watch = {
+        { "Heads up, team: %s's mana deserves a look.", "Achtung, Team: Das Mana von %s verdient einen Blick." },
+        { "Psst, group: somebody check on %s's mana.", "Psst, Gruppe: Wirft jemand mal einen Blick auf das Mana von %s?" },
+        { "Mana watch! Keep an eye on %s's tank of magic.", "Mana-Wache! Haltet das Mana von %s im Auge." },
+        { "%s's mana bar is doing something. Probably worth a look.", "Der Manabalken von %s tut was. Sollte man sich ansehen." },
+        { "Friendly reminder from the bubble: %s has mana, but for how long?", "Freundliche Erinnerung der Bubble: %s hat Mana, aber wie lange noch?" },
+        { "Team announcement: %s's mana is being watched. Be kind, don't pull yet.", "Durchsage ans Team: Das Mana von %s wird beobachtet. Bitte noch nicht pullen." },
+        { "Hold the pull, folks - checking %s's mana.", "Pull halten, Leute - wir prüfen das Mana von %s." },
+        { "Mana check on %s. Everyone stay calm and carry on.", "Mana-Check bei %s. Alle ruhig bleiben und weitermachen." },
+        { "Breaking news: %s's mana is worth watching.", "Eilmeldung: Das Mana von %s ist beobachtenswert." },
+        { "Dear group, please keep %s's mana in your thoughts.", "Liebe Gruppe, bitte denkt kurz an das Mana von %s." },
+    },
+    low = {
+        { "%s is getting low on mana!", "%s hat bald kein Mana mehr!" },
+        { "Careful, team: %s is running low on mana.", "Vorsicht, Team: %s wird das Mana knapp." },
+        { "%s's mana is dropping - maybe slow down a bit.", "Das Mana von %s sinkt - vielleicht etwas langsamer machen." },
+        { "Low mana alert: %s needs a breather soon.", "Mana-Alarm: %s braucht bald eine Verschnaufpause." },
+        { "%s is sipping the last of the mana - ease off the pull!", "%s nippt am letzten Mana - nicht so viel auf einmal pullen!" },
+        { "Mana is getting thin on %s, please don't pull the whole room.", "Bei %s wird das Mana dünn, bitte nicht den ganzen Raum pullen." },
+    },
+    oom = {
+        { "%s is OOM!!!", "%s ist OOM!!!" },
+        { "Out of mana: %s! Heals are on vacation.", "Kein Mana mehr: %s! Die Heilung ist im Urlaub." },
+        { "%s is OOM - please do not stand in fire!", "%s ist OOM - bitte nicht ins Feuer stellen!" },
+        { "No mana left on %s - time for a drink!", "Bei %s ist kein Mana mehr da - Zeit für einen Trank!" },
+        { "%s ran dry. Everybody play very, very safe!", "%s ist leer. Alle bitte ganz, ganz vorsichtig spielen!" },
+        { "OOM alert: %s is empty. Break time!", "OOM-Alarm: %s ist leer. Pause!" },
+    },
+}
+ns.MANAGO_CALL_POOLS = PICKED
+local lastPick = {}
+
+-- Readable value: the tier line above. Protected value: a random line from the pool for `picked` ("low", "oom", else "watch");
+-- index forces one (tests).
+function ns.ManaGoCallLine(name, percent, lang, picked, index)
+    local de = lang == "de"
+    local who = readableName(name) and name or (de and "Heiler" or "Healer")
+    if type(percent) ~= "number" or secret(percent) then
+        local key = (picked == "low" or picked == "oom") and picked or "watch"
+        local pool = PICKED[key]
+        local n = index
+        if not n then
+            n = math.random(#pool)
+            if n == lastPick[key] then n = n % #pool + 1 end
+            lastPick[key] = n
+        end
+        return string.format(pool[n][de and 2 or 1], who)
+    end
+    local p = math.floor(percent * 100 + 0.5)
+    for _, tier in ipairs(CALLS) do
+        if p >= tier[1] then return string.format(de and tier[3] or tier[2], who, p) end
+    end
+    return string.format(de and "%s ist OOM!!!" or "%s is OOM!!!", who)
+end
+
+local lastCall
+function ns.CallOOM(name, percent, picked)
+    local channel = get(IsInGroup, LE_PARTY_CATEGORY_INSTANCE) and "INSTANCE_CHAT" or get(IsInRaid) and "RAID" or get(IsInGroup) and "PARTY"
+    local now = get(GetTime) or 0
+    if not channel then -- solo: a test, the line only shows in your own chat window
+        local line = ns.ManaGoCallLine(name, percent, (currentConfig() or {}).callLang, picked)
+        if type(print) == "function" then print("|cff40c7ebTrisThreat|r (" .. text("test, only you see this") .. "): " .. line) end
+        return false
+    end
+    if (lastCall and now - lastCall < 5) or type(SendChatMessage) ~= "function" then return false end
+    if not pcall(SendChatMessage, ns.ManaGoCallLine(name, percent, (currentConfig() or {}).callLang, picked), channel) then return false end
+    lastCall = now
+    return true
+end
+
 local function newFrame()
     local f = ns.CreateManaGoWidget(UIParent)
     f:EnableMouse(true)
     f:SetMovable(true)
     f:SetClampedToScreen(true)
     f:RegisterForDrag("LeftButton")
+    f:SetScript("OnMouseDown", function(self) self.moved = false end)
     f:SetScript("OnDragStart", function(self)
+        self.moved = true -- a drag is no click
         local cfg = currentConfig()
         if InCombatLockdown() or not cfg or cfg.locked or not adopt(self) then return end
         dragging = self
@@ -1082,8 +1179,13 @@ local function newFrame()
         self:StopMovingOrSizing() -- the drag never gets its OnDragStop
         endDrag(self)
     end)
-    f:SetScript("OnMouseUp", function(_, button)
-        if button == "RightButton" then toggleLock() end
+    f:SetScript("OnMouseUp", function(self, button)
+        if button == "RightButton" then toggleLock()
+        elseif button == "LeftButton" and not self.moved and self.unit then
+            local ok, percent = pcall(UnitPowerPercent, self.unit, 0, false, CurveConstants and CurveConstants.ZeroToOne)
+            local picked = get(IsControlKeyDown) and "oom" or get(IsShiftKeyDown) and "low" or nil
+            ns.CallOOM(self.entry and self.entry.candidate and self.entry.candidate.name, ok and percent or nil, picked)
+        end
     end)
     -- Mouse-enabled children swallow the click, so the parent's OnMouseUp never sees it: they unlock themselves.
     f.nameButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
