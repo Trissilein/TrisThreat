@@ -7,7 +7,7 @@
 - Arrow settings (both groups) gain **Left arrow** and **Right arrow** sliders to move each arrow sideways by hand (slider left = arrow left) when another addon's level badge or icon still covers it.
 - **My target**: your current target gets arrows left and right of its health bar and a larger nameplate (default 1.3, 1.0 to 2.0), for every role, tanks included. It has its own arrow look (default gold, dark outline) and is off by default; switch it on in the Threat Bar section under **Indicators > My target**.
 - **Safe enemy** (the enemy a group tank holds with a clear lead while your threat is low; not for tanks) is now one thing: a single purple health bar (default blue-violet, no gradient), with a **Safe color** picker in the Safe enemy group. It can also get arrows with their own look (default cyan). As soon as the safe enemy is your target, its bar shows the normal threat colors again instead of the purple. The bar returns to normal when the enemy is no longer safe or the plate goes away.
-- `/trist` opens the settings (`/tt` still works where the game does not claim it: in chat it whispers your target). The other commands are `/trist log`, `/trist safe`, `/trist dump` and `/trist probe`.
+- `/trist` opens the settings (`/tt` still works where the game does not claim it: in chat it whispers your target). The other commands are `/trist log`, `/trist safe` and `/trist dump`.
 
 ### Changed
 
@@ -29,6 +29,8 @@
 
 - Tank colors tell the states apart: green while you hold the enemy with a big lead, yellow as the lead shrinks, and once you lost it orange when a damage dealer has it, deep dark red when a healer has it and teal (was blue) when another tank (or a pet) has it. Before, any group member holding the enemy turned it blue, and a shrinking lead went to red.
 - The settings preview shows the safe enemy's purple bar only while the Safe enemy group is open.
+- A damage-dealer Paladin with Righteous Fury (or a Warrior in a tank stance) holding the enemy no longer counts as another tank: a tank who lost the enemy to one sees orange, not teal. On Forever the shield decides, as for your own role. The settings legend now also names red (nobody readable holds it).
+- Closing the settings window while dragging the element in the preview no longer leaves the drag running in the background (it kept changing the position settings with every mouse move).
 
 ## 0.4.1
 

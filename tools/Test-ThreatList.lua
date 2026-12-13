@@ -346,7 +346,7 @@ check("raid: the player is listed once", shownNames() == "Tank,Hunter,Me,Wolf" a
     shownNames())
 check("raid: the player's raid row is highlighted", row(3).mark._shown and not row(4).mark._shown)
 
--- Secret values: no compare, unsorted (holder first, then group order), native bar + game rounding, one log line.
+-- Secret values: no compare, unsorted (holder first, then group order), native bar + game rounding, nothing logged.
 TrisThreatDB.debugLog = true
 ns.Log.Clear("safe")
 partyWorld()
@@ -356,15 +356,13 @@ check("secret: holder first, then group order", shownNames() == "Tank,Me,Pet,Hun
 check("secret: the bar gets the secret value, the text the game's rounding", row(4).bar._value == SECRET
     and row(4).value._text == "protected%" and row(2).value._text == "40%")
 ns.UpdateThreatList()
-local lines = ns.Log.Lines("safe")
-check("secret: logged once", #lines == 1 and lines[1]:find("threat list target secret", 1, true) ~= nil, #lines)
+check("secret: the list logs nothing", #ns.Log.Lines("safe") == 0)
 world.threat.party1 = { SECRET, SECRET, 100 }
 ns.UpdateThreatList()
 check("secret status and tanking: plain group order", shownNames() == "Me,Pet,Tank,Hunter,Wolf", shownNames())
 partyWorld()
 ns.UpdateThreatList()
-lines = ns.Log.Lines("safe")
-check("back to readable: one more line", #lines == 2 and lines[2]:find("threat list target readable", 1, true) ~= nil)
+check("back to readable: still nothing logged", #ns.Log.Lines("safe") == 0)
 TrisThreatDB.debugLog = false
 
 -- Header name may be secret: passed through unchanged
@@ -392,11 +390,9 @@ ns.OpenThreatListOptions()
 local menu = ns.threatListOptions
 check("main settings opens the list menu without a target when the list is off", menu._shown and list._shown
     and not cfg.enabled)
-TrisThreatDB.debugLog = true
-ns.Log.Clear("safe")
 ns.SetThreatListTest(true)
 check("test mode uses labeled sample rows without a target", list.title._text == "Threat list demo"
-    and row(1).name._text == "Ironward" and #ns.Log.Lines("safe") == 0)
+    and row(1).name._text == "Ironward")
 local ctl = menu.controls
 check("dialog keeps the look settings plus spec icon, class color and the buttons", ctl.style and ctl.numbers and ctl.width == nil
     and ctl.height == nil and ctl.barHeight and ctl.padding and ctl.transparency and ctl.background and ctl.textSize == nil and ctl.listScale
@@ -519,7 +515,6 @@ ns.SetThreatListTest(false)
 check("test mode off again", ns.ThreatListTesting() == false)
 ns.SyncThreatListSection = nil
 menu:Hide()
-TrisThreatDB.debugLog = false
 partyWorld()
 cfg.enabled = true
 ns.RefreshThreatList()

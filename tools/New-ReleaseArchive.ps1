@@ -22,12 +22,6 @@ $runtimeFiles = @('TrisThreat_Camelot.toc') + $tocFiles
 $assetsRoot = Join-Path $root 'Assets'
 $assetFiles = @(Get-ChildItem -LiteralPath $assetsRoot -File |
     Where-Object { $_.Extension -in '.ogg', '.tga' } | ForEach-Object { "Assets/$($_.Name)" })
-# Skin textures: Assets/skin/<skin>/*.tga, subfolders preserved.
-$skinRoot = Join-Path $assetsRoot 'skin'
-if (Test-Path -LiteralPath $skinRoot) {
-    $assetFiles += @(Get-ChildItem -LiteralPath $skinRoot -File -Recurse -Filter '*.tga' |
-        ForEach-Object { 'Assets/skin/' + ($_.FullName.Substring($skinRoot.Length).TrimStart('\', '/') -replace '\\', '/') })
-}
 $expected = @($runtimeFiles + $assetFiles | Sort-Object -Unique)
 
 try {

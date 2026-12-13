@@ -7,7 +7,6 @@ local BUBBLE, BAR_LONG, BAR_THICK, NAME_WIDTH = 48, 72, 9, 110
 local STEP, MAX_LIGHTS, MAX_VIEW = 64, 20, 40
 local SIDES = { top = true, right = true, bottom = true, left = true }
 local NEXT_SIDE = { top = "right", right = "bottom", bottom = "left", left = "top" }
-local OLD_KEYS = { "hidden", "manual", "widgets", "group", "dock", "thresholds", "colors" }
 local GRAY = 0.5
 -- Low-mana alarm threshold in %: the alarm fires when a readable value drops below cfg.alarmBelow (the color ramp is separate)
 -- and is armed again once the value is back at or above threshold + gap (hysteresis).
@@ -105,7 +104,8 @@ ns.MANAGO_CHANNELS = {
     { key = "Dialog", label = "Dialog", cvar = "Sound_DialogVolume" },
 }
 local CHANNEL_BY_KEY = {}
-for _, entry in ipairs(ns.MANAGO_CHANNELS) do CHANNEL_BY_KEY[entry.key] = entry end
+local CVAR_CHANNEL = {}
+for _, entry in ipairs(ns.MANAGO_CHANNELS) do CHANNEL_BY_KEY[entry.key], CVAR_CHANNEL[entry.cvar] = entry, entry end
 
 -- Volume: PlaySound has no gain argument, so the chosen channel's volume CVar is scaled down (volume % of the user's
 -- own setting) for the length of the sound and put back afterwards. Taken from WoWraVox TTSDuck.lua (Duck.Restore /
@@ -150,7 +150,9 @@ function ns.RestoreManaGoVolume(retry)
     local outstanding = false
     for name, value in pairs(saved) do
         local now = readVolume(name)
-        if applied[name] ~= nil and now ~= nil and not same(now, applied[name]) and not same(now, value) then
+        if not CVAR_CHANNEL[name] then
+            saved[name], applied[name] = nil, nil -- not one of ours (edited SavedVariables): never write it back
+        elseif applied[name] ~= nil and now ~= nil and not same(now, applied[name]) and not same(now, value) then
             saved[name], applied[name] = nil, nil -- moved by someone else while lowered: keep their value
         else
             pcall(SetCVar, name, value)
@@ -323,10 +325,9 @@ local function normalizeLight(light)
     return light
 end
 
--- Repairs the saved table in place; old fields (hidden/manual/widgets/group/dock/thresholds/colors) are dropped.
+-- Repairs the saved table in place.
 function ns.NormalizeManaGo(cfg)
     cfg = type(cfg) == "table" and cfg or {}
-    for _, key in ipairs(OLD_KEYS) do cfg[key] = nil end
     cfg.enabled = cfg.enabled == true
     cfg.auto = cfg.auto ~= false
     cfg.locked = cfg.locked == true
@@ -1329,10 +1330,13 @@ function ns.RefreshManaGo()
     ns.UpdateManaGoHover()
 end
 
+-- A failing refresh must not break the event handler, but it must be seen.
+local function guarded(fn, ...) return xpcall(fn, geterrorhandler and geterrorhandler() or print, ...) end
+
 -- Combat over: refresh, and let every bubble that is readable and still low flash (and sound) once more.
 function ns.ManaGoCombatEnded()
     combatEnded = true
-    pcall(ns.RefreshManaGo)
+    guarded(ns.RefreshManaGo)
     combatEnded = false
 end
 
@@ -1342,9 +1346,9 @@ end
 function ns.ManaGoCombatStarted()
     for i = #PULL, 1, -1 do PULL[i] = nil end
     combatStarted = true
-    pcall(ns.RefreshManaGo)
+    guarded(ns.RefreshManaGo)
     combatStarted = false
-    if #PULL > 0 then pcall(ns.ManaGoPullAlert, PULL) end
+    if #PULL > 0 then guarded(ns.ManaGoPullAlert, PULL) end
 end
 
 -- Right after login or a loading screen group units can be briefly missing: for a few seconds nobody counts as "left".
@@ -1356,13 +1360,13 @@ function ns.StartManaGoGrace() -- also called by the smoke test, which cannot re
     C_Timer.After(3, function()
         if id ~= graceId then return end
         settling = false
-        pcall(ns.RefreshManaGo)
+        guarded(ns.RefreshManaGo)
     end)
 end
 
 driver = CreateFrame("Frame")
 driver:RegisterEvent("ADDON_LOADED")
-driver:SetScript("OnEvent", function(self, event, unit)
+driver:SetScript("OnEvent", function(self, event, unit, powerType)
     if event == "ADDON_LOADED" then
         if unit ~= ns.name then return end
         self:UnregisterEvent("ADDON_LOADED")
@@ -1371,11 +1375,12 @@ driver:SetScript("OnEvent", function(self, event, unit)
     elseif event == "PLAYER_ENTERING_WORLD" then
         ns.StartManaGoGrace()
         ns.RefreshManaGo()
-        C_Timer.After(1, function() pcall(ns.RefreshManaGo) end) -- IsInInstance can be stale right after a loading screen
+        C_Timer.After(1, function() guarded(ns.RefreshManaGo) end) -- IsInInstance can be stale right after a loading screen
     elseif event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" then
+        if event == "UNIT_POWER_UPDATE" and powerType ~= "MANA" then return end -- fires for every unit and resource
         for i = 1, count do
             local f = pool[i]
-            if f.unit and (f.unit == unit or get(UnitIsUnit, f.unit, unit)) then updatePower(f) end
+            if f.unit == unit then updatePower(f) end
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         ns.ManaGoCombatEnded()

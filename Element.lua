@@ -67,7 +67,7 @@ function ns.CreateElement()
 end
 
 -- A pooled or reparented frame (arrows) must not stay anchored across two nameplate trees.
-function ns.DetachBroadGlow(g)
+function ns.DetachArrows(g)
     if not g then return end
     if g.transition then g.transition:Stop() end
     g:Hide()
@@ -75,7 +75,7 @@ function ns.DetachBroadGlow(g)
     g:SetParent(UIParent)
 end
 
-function ns.FadeBroadGlow(g, from, to, duration, onFinished)
+function ns.FadeArrows(g, from, to, duration, onFinished)
     if not g then return end
     if not g.transition then
         g.transition = g:CreateAnimationGroup()
@@ -97,8 +97,8 @@ function ns.FadeBroadGlow(g, from, to, duration, onFinished)
     g.transition:Play()
 end
 
--- Hides a frame kept on `owner[key]` (the options preview's arrows).
-function ns.HideBroadGlow(owner, key)
+-- Hides the arrows kept on `owner[key]` (the options preview's).
+function ns.HideArrows(owner, key)
     local g = owner and owner[key]
     if g then if g.transition then g.transition:Stop() end; g:SetAlpha(1); g:Hide() end
 end
@@ -107,7 +107,7 @@ end
 -- Arrows indicator: two chevrons beside the health bar, pointing at it (same condition as the safe enemy's purple bar).
 -- Assets/Arrow.tga (tools/Generate-ArrowArt.py) is a white chevron pointing right with a dark outline; tinted by the
 -- arrow color. The right-hand arrow is the same texture mirrored. They are anchored to the health bar and moved out
--- past whatever else sits beside it (sideReach); pooled, faded and detached by the DetachBroadGlow / FadeBroadGlow helpers.
+-- past whatever else sits beside it (sideReach); pooled, faded and detached by ns.DetachArrows / ns.FadeArrows.
 ----------------------------------------------------------------------------------------------------
 
 ns.ARROW_COLOR = { 1, 0.82, 0 }
@@ -132,17 +132,11 @@ local function sideReach(parts, f)
     local bl, br, bt, bb = screenRect(bar)
     if not bl then return 0, 0 end
     local left, right, seen = 0, 0, { [f] = true, [parts.uf] = true, [bar] = true }
-    local trace = parts.blizzard and TrisThreatDB and TrisThreatDB.debugLog == true and (ns.reachTraces or 0) < 12 and {} or nil -- /trist log
     local function consider(frame)
         if type(frame) ~= "table" or seen[frame] then return end
         seen[frame] = true
         local visible = frame.IsVisible and frame:IsVisible()
         local l, r, t, b = screenRect(frame)
-        if trace then
-            local name = frame.GetName and frame:GetName() or (frame.GetObjectType and frame:GetObjectType()) or "?"
-            trace[#trace + 1] = ("%s vis=%s rect=%s,%s,%s,%s"):format(tostring(name), tostring(visible), tostring(l and math.floor(l)),
-                tostring(r and math.floor(r)), tostring(t and math.floor(t)), tostring(b and math.floor(b)))
-        end
         if not visible then return end
         if not l or t <= bb or b >= bt then return end -- unreadable, or not beside the bar
         local center = (l + r) / 2
@@ -157,11 +151,6 @@ local function sideReach(parts, f)
     end
     local scale = f:GetEffectiveScale()
     if type(scale) ~= "number" or scale <= 0 then return 0, 0 end
-    if trace then
-        ns.reachTraces = (ns.reachTraces or 0) + 1
-        ns.DebugLog("reach", ("bar %d..%d top %d bottom %d; reach L %.1f R %.1f (screen px); %d frames: %s"):format(
-            bl, br, bt, bb, left, right, #trace, table.concat(trace, " | ")))
-    end
     return left / scale, right / scale
 end
 
@@ -218,10 +207,8 @@ function ns.ShowArrows(owner, key, parts, kind)
     if not f then f = ns.CreateArrows(); owner[key] = f end
     ns.PlaceArrows(f, parts, kind)
     f:Show()
-    if f:GetAlpha() < 1 then ns.FadeBroadGlow(f, f:GetAlpha(), 1, 0.15) end
+    if f:GetAlpha() < 1 then ns.FadeArrows(f, f:GetAlpha(), 1, 0.15) end
 end
-ns.HideArrows = ns.HideBroadGlow
-ns.DetachArrows = ns.DetachBroadGlow
 
 -- Switches the regions to one look. Only runs when the look or side changes.
 local function configure(el, look, side)

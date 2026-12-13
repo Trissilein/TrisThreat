@@ -77,17 +77,17 @@ check("one holder, two candidates: only the larger lead", picks.b and not picks.
 check("no candidates: nothing", next(ns.PickSafe({})) == nil)
 -- Safe enemy: one purple color; the glow and the larger safe nameplate are retired
 local sd = ns.NormalizeDB({})
-check("safe color defaults to blue-violet, safeMark on, safeGlow/scaleUp gone",
+check("safe color defaults to blue-violet, safeMark on, safeGlow gone",
     sd.safeMark == true and sd.safeColor[1] == 0.4 and sd.safeColor[2] == 0.32 and sd.safeColor[3] == 0.82
-    and sd.safeGlow == nil and sd.scaleUp == nil and sd.scaleMax == nil)
-local old = ns.NormalizeDB({ safeGlow = true, safeGlowColor = { 0.18, 0.85, 0.30 }, scaleUp = true, scaleMax = 1.8,
-    glowReach = 50, glowStrength = 20, glowFeather = 30, glowLength = 5, glowX = 3, glowY = 2, glowWidth = -28, glowOffset = -4, glow = true })
+    and sd.safeGlow == nil)
+local old = ns.NormalizeDB({ safeGlow = true, safeGlowColor = { 0.18, 0.85, 0.30 }, glowReach = 50, glowStrength = 20,
+    glowFeather = 30, glowWidth = -28, glowOffset = -4, glow = true, safeTankGUID = "G-tank", openSection = "manaGo" })
 local retired = true
-for _, key in ipairs({ "safeGlow", "safeGlowColor", "scaleUp", "scaleMax", "glowReach", "glowStrength", "glowFeather",
-    "glowLength", "glowX", "glowY", "glowWidth", "glowOffset", "glow" }) do
+for _, key in ipairs({ "safeGlow", "safeGlowColor", "glowReach", "glowStrength", "glowFeather", "glowWidth", "glowOffset",
+    "glow", "safeTankGUID", "openSection" }) do
     if old[key] ~= nil then retired = false end
 end
-check("old glow and safe-scale keys are retired; the old glow color does not become the safe color",
+check("old glow, safe-tank and open-section keys are retired; the old glow color does not become the safe color",
     retired and old.safeColor[1] == 0.4 and old.safeColor[3] == 0.82)
 local sc = ns.NormalizeDB({ safeColor = { 0.2, 0.9, 0.1 } })
 local sj = ns.NormalizeDB({ safeColor = { 5, "x", -1 } })
@@ -157,15 +157,15 @@ check("off-tank never colors dps", key(0, "damage", true) == "good")
 
 -- Filters
 local d = ns.NormalizeDB({})
-check("shown by default", ns.ShouldShow(d, "normal", false))
-check("trivial hidden", not ns.ShouldShow(d, "trivial", false) and not ns.ShouldShow(d, "minus", false))
+check("shown by default", ns.ShouldShow(d, "normal"))
+check("trivial hidden", not ns.ShouldShow(d, "trivial") and not ns.ShouldShow(d, "minus"))
 d.hideTrivial = false
-check("trivial shown when allowed", ns.ShouldShow(d, "trivial", false))
+check("trivial shown when allowed", ns.ShouldShow(d, "trivial"))
 d.showSolo = false
-check("solo disabled and group remains visible", not ns.ShouldShow(d, "normal", false, false)
-    and ns.ShouldShow(d, "normal", false, true))
+check("solo disabled and group remains visible", not ns.ShouldShow(d, "normal", false)
+    and ns.ShouldShow(d, "normal", true))
 d.enabled = false
-check("disabled hides all", not ns.ShouldShow(d, "normal", true))
+check("disabled hides all", not ns.ShouldShow(d, "normal"))
 
 -- Gradient: green at 0 %, red at 100 %, mirrored for tanks, clamped
 local function near(a, b) return math.abs(a - b) < 0.001 end
@@ -219,7 +219,7 @@ check("normalize drops the legacy safeReport and dump keys", legacyDiag.safeRepo
 -- Settings preview: snap spots and free placement
 local zoneRects, inside = {}, true
 for i, z in ipairs(ns.MOCK_ZONES) do
-    local l, b, r, t = ns.MockZoneSnapRect(z)
+    local l, b, r, t = ns.MockZoneRect(z)
     zoneRects[i] = { l, b, r, t }
     inside = inside and l >= 0 and b >= 0 and r <= ns.MOCK_W and t <= ns.MOCK_H and r > l and t > b
 end

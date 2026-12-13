@@ -68,7 +68,7 @@ def lerp(a, b, t):
 
 # ---------------------------------------------------------------------------------------------- bubble
 def ring():
-    img = np.array(Image.open(os.path.join(ASSETS, "ManaGoBezel.tga")).convert("RGBA")).astype(np.float64)
+    img = np.array(Image.open(os.path.join(ROOT, "tools", "art", "ManaGoBezel.tga")).convert("RGBA")).astype(np.float64)
     h, w = img.shape[:2]
     dark = img[..., :3].sum(-1) < 40
     seen = np.zeros((h, w), bool)

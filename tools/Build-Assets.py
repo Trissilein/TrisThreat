@@ -1,7 +1,6 @@
 """Builds the TrisThreat textures into Assets/ (reproducible, needs: pip install pillow).
 
 Tab_Fill.tga        128x48 white tab (rounded top corners, flat bottom), tinted in game with the bar color
-Tab_Border.tga      128x48 open-bottom outline of the tab (white, tinted black in game)
 TrisThreatIcon.tga  128x128 addon icon (threat gauge badge: gold bevel, green-to-red arc, needle, 70% capsule)
 PNG copies go to docs/branding/. 32-bit uncompressed top-left TGA like WoWraVox's assets.
 """
@@ -151,7 +150,6 @@ def main():
     os.makedirs(branding, exist_ok=True)
     items = {
         "Tab_Fill": tab(128, 48),
-        "Tab_Border": tab(128, 48, outline=3),
         "TrisThreatIcon": icon(),
     }
     for name, img in items.items():

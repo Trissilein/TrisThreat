@@ -205,7 +205,7 @@ local syncControls
 local testMode = false
 local renderedEntries, renderedReadable
 local render
-local nextUpdate, lastClass = 0, nil
+local nextUpdate = 0
 local zoneOK = true -- "Show in" met (or bypassed) at the last update; keeps the state driver off outside the zone
 
 local function config() return TrisThreatDB and TrisThreatDB.threatList end
@@ -504,7 +504,6 @@ local function fillRow(row, e, readable, rank)
     if row.rank then row.rank:SetText(rank and (rank .. ".") or "") end
 end
 
--- Re-render the glyphs at the new size; SetTextHeight only stretches the 100 % bitmap and turns blurry.
 -- Font file of a saved font key; nil = the game's number font. A shared font that vanished reads as the default.
 function ns.ThreatListFontPath(key)
     local path = type(key) == "string" and key:match("^game:(.+)$")
@@ -692,13 +691,6 @@ function ns.UpdateThreatList()
     local entries, readable = {}, true
     if testMode then entries = samples
     elseif c.enabled then entries, readable = ns.CollectThreatList(mob, interactive) end
-    if visible and not testMode and #entries > 0 and TrisThreatDB.debugLog == true then
-        local class = readable and "readable" or "secret"
-        if class ~= lastClass then
-            lastClass = class
-            ns.DebugLog("safe", "threat list target " .. class)
-        end
-    end
     local noRows = #entries == 0 or (frozen and not (frame.secureRows and frame.secureRows[1] and frame.secureRows[1].active))
     -- Visibility "Always": an empty list keeps the last values (or an empty window), so the window can be moved.
     if noRows and not forced and visible and c.enabled and c.visibility == "always" then
@@ -1043,7 +1035,7 @@ driver:SetScript("OnEvent", function(self, event)
     end
     if event == "PLAYER_ENTERING_WORLD" and C_Timer and C_Timer.After then
         -- IsInInstance can be stale right after a loading screen: look again.
-        C_Timer.After(1, function() pcall(ns.UpdateThreatList) end)
+        C_Timer.After(1, function() xpcall(ns.UpdateThreatList, geterrorhandler and geterrorhandler() or print) end)
     end
     self:SetScript("OnUpdate", onUpdate)
 end)

@@ -145,13 +145,10 @@ L["Thin"] = "Schmal"
 L["Numbers"] = "Zahlen"
 L["Compact"] = "Kompakt"
 L["Complete"] = "Vollständig"
-L["Frame Width"] = "Fensterbreite"
-L["Frame Height"] = "Fensterhöhe"
 L["Bar Height"] = "Balkenhöhe"
 L["Padding"] = "Abstand"
 L["Transparency"] = "Transparenz"
 L["Background"] = "Hintergrund"
-L["Text Size"] = "Textgröße"
 L["Font"] = "Schrift"
 L["Outline"] = "Kontur"
 L["Thick Outline"] = "Dicke Kontur"
@@ -208,8 +205,8 @@ L["Previews teal: another tank or pet holds the enemy. Tanks only."] =
     "Zeigt Türkis in der Vorschau: Ein anderer Tank oder Begleiter hält den Gegner. Nur Tanks."
 L["Drag the element in the preview. Dots mark snap spots; anywhere else places it freely."] =
     "Ziehe das Element in der Vorschau. Punkte markieren Rastpunkte; überall sonst steht es frei."
-L["Green at 0 % threat, red at 100 %. A tank sees its lead: green when large, yellow when small. Lost it: orange (a damage dealer has it), dark red (a healer), teal (a tank)."] =
-    "Grün bei 0 % Threat, rot bei 100 %. Ein Tank sieht seinen Vorsprung: grün bei großem, gelb bei kleinem. Verloren: orange (ein Damage Dealer hat ihn), dunkelrot (ein Heiler), türkis (ein Tank)."
+L["Green at 0 % threat, red at 100 %. A tank sees its lead: green when large, yellow when small. Lost it: orange (a damage dealer has it), dark red (a healer), teal (a tank), red (unknown)."] =
+    "Grün bei 0 % Threat, rot bei 100 %. Ein Tank sieht seinen Vorsprung: grün bei großem, gelb bei kleinem. Verloren: orange (ein Damage Dealer hat ihn), dunkelrot (ein Heiler), türkis (ein Tank), rot (unbekannt)."
 -- Tooltips: Indicators
 L["Two arrows beside the health bar, pointing at it."] = "Zwei Pfeile neben der Lebensleiste, die auf sie zeigen."
 L["Marks your current target with arrows and a larger nameplate. Works for every role."] =

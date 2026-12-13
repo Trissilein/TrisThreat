@@ -142,9 +142,16 @@ local SECRET = setmetatable({}, { __tostring = function() return "<secret>" end 
 _G.issecretvalue = function(value) return value == SECRET end
 
 local capsuleFrame -- Capsule.lua's event frame: the first frame with an OnEvent script created by the chunk that defines RefreshSafe
+local manaGoDriver -- ManaGo.lua's event frame: the last one with an OnEvent script (the volume guard comes before it)
 for _, chunk in ipairs(MODULES) do
     local first = #createdFrames + 1
+    local hadManaGo = ns.RefreshManaGo ~= nil
     chunk("TrisThreat", ns)
+    if ns.RefreshManaGo and not hadManaGo then
+        for i = #createdFrames, first, -1 do
+            if rawget(createdFrames[i], "__script_OnEvent") then manaGoDriver = createdFrames[i]; break end
+        end
+    end
     if ns.RefreshSafe and not capsuleFrame then
         for i = first, #createdFrames do
             if rawget(createdFrames[i], "__script_OnEvent") then capsuleFrame = createdFrames[i]; break end
@@ -275,15 +282,11 @@ do
         ns.ResolveManaGo("Gone-Home", candidates) == nil and ns.ResolveManaGo(nil, candidates) == nil)
     units.party1, units.party2 = units.party2, units.party1
 
-    -- Migration: the old shape is dropped; no bubble is bound to the player any more, saved lights stay.
-    local old = { enabled = true, auto = false, dock = "left", hidden = { a = true }, manual = { player = true },
-        widgets = { x = {} }, group = { x = 1, perLine = 4 }, thresholds = { 25, 75 }, colors = { { 1, 0, 0 } } }
+    -- Migration: no bubble is bound to the player any more, saved lights stay.
+    local old = { enabled = true, auto = false }
     local migrated = ns.NormalizeManaGo(old)
-    check("ManaGo migration drops hidden/manual/widgets/group/dock/thresholds/colors", migrated == old
-        and old.hidden == nil and old.manual == nil and old.widgets == nil and old.group == nil and old.dock == nil
-        and old.thresholds == nil and old.colors == nil)
-    check("ManaGo migration keeps enable/auto and adds no bubble for the player",
-        old.enabled == true and old.auto == false and #old.lights == 0 and old.pendingSelf == nil)
+    check("ManaGo migration keeps enable/auto and adds no bubble for the player", migrated == old
+        and old.enabled == true and old.auto == false and #old.lights == 0 and old.pendingSelf == nil)
     local fresh = ns.NormalizeManaGo(nil)
     check("ManaGo defaults: off, auto on, unlocked, no bubble, no pendingSelf", fresh.enabled == false and fresh.auto == true
         and fresh.locked == false and #fresh.lights == 0 and fresh.pendingSelf == nil)
@@ -567,6 +570,19 @@ do
         step(0.1, "party1")
         check("ManaGo protected value never flashes, however often it updates", plays[2] == flashes)
         check("ManaGo readable bubble keeps its pulse off", widgets[1].pulse:GetAlpha() == 0)
+
+        -- power events: only mana of a shown bubble's own unit repaints it
+        step(0.8)
+        power = 0.3
+        local function fire(...) manaGoDriver.__script_OnEvent(manaGoDriver, ...) end
+        fire("UNIT_POWER_UPDATE", widgets[1].unit, "RAGE")
+        fire("UNIT_POWER_UPDATE", "nameplate7", "MANA")
+        check("ManaGo non-mana power events and other units repaint nothing", widgets[1].unit ~= nil and widgets[2].unit ~= nil
+            and widgets[1].bar.value == 0.8 and widgets[2].bar.value == 0.8)
+        fire("UNIT_POWER_UPDATE", widgets[1].unit, "MANA")
+        check("ManaGo a mana power event repaints that bubble only", widgets[1].bar.value == 0.3 and widgets[2].bar.value == 0.8)
+        fire("UNIT_DISPLAYPOWER", widgets[2].unit)
+        check("ManaGo a display power change repaints that bubble", widgets[2].bar.value == 0.3)
         local step1 = ns.BuildManaGoAlphaCurve()
         check("ManaGo alpha curve is a Step curve: 1 below 25 %, 0 from 25 %", step1 and step1.GetKind() == Enum.LuaCurveType.Step
             and step1:Evaluate(0) == 1 and step1:Evaluate(0.24) == 1 and step1:Evaluate(0.25) == 0 and step1:Evaluate(0.33) == 0 and step1:Evaluate(1) == 0)
@@ -591,6 +607,12 @@ do
         clock = clock + 10
         ns.ManaGoCombatEnded()
         check("ManaGo combat end with a protected value does not flash that bubble", plays[2] == p3)
+        local seen, realRefresh, realHandler = {}, ns.RefreshManaGo, _G.geterrorhandler
+        _G.geterrorhandler = function() return function(err) seen[#seen + 1] = err end end
+        ns.RefreshManaGo = function() error("boom") end
+        local survived = pcall(ns.ManaGoCombatEnded) and pcall(ns.ManaGoCombatStarted)
+        ns.RefreshManaGo, _G.geterrorhandler = realRefresh, realHandler
+        check("ManaGo a failing refresh at combat start/end reaches the error handler and does not break the event", survived and #seen == 2)
 
         -- 25 % threshold: once on the drop, re-armed at 27 %
         step(0.8)
@@ -1479,7 +1501,6 @@ returns.CreateFontString = function()
     fs.SetTextColor = function(self, r, g, b) rawset(self, "__rgb", { r, g, b }) end
     return fs
 end
-TrisThreatDB.openSection = "manaGo" -- saved by an older version: no longer used
 -- Hover help: every control records its OnEnter hook (the stub drops HookScript otherwise), so the tooltip test can enter it.
 returns.HookScript = function(self, name, fn) rawset(self, "__hook_" .. name, fn) end
 ns.ToggleOptions()
@@ -1533,8 +1554,8 @@ do
     end
     check("every tooltip line has a German text", #untranslated == 0, table.concat(untranslated, " | "))
 end
-check("a saved openSection is ignored: Threat Bar opens, the old key is dropped", ns.OpenSection() == "threatBar"
-    and TrisThreatDB.openSection == nil)
+check("Threat Bar opens first; a saved openSection from an older version is dropped by NormalizeDB",
+    ns.OpenSection() == "threatBar" and ns.NormalizeDB({ openSection = "manaGo" }).openSection == nil)
 
 -- Section header toggles: Threat Bar, Threat list and ManaGo each switch on and off from their header.
 do
@@ -1975,11 +1996,11 @@ do
     check("Show > Group only: solo off, group on", db.showSolo == false and db.showInGroup == true and ns.ShowChoice(db) == "group")
     choose("Always")
     check("Show > Always: both on", db.showSolo == true and db.showInGroup == true and ns.ShowChoice(db) == "always")
-    check("ShouldShow follows the Show choice", ns.ShouldShow(db, "elite", false, false) and ns.ShouldShow(db, "elite", false, true))
+    check("ShouldShow follows the Show choice", ns.ShouldShow(db, "elite", false) and ns.ShouldShow(db, "elite", true))
     choose("Group only")
-    check("ShouldShow: Group only hides solo", not ns.ShouldShow(db, "elite", false, false) and ns.ShouldShow(db, "elite", false, true))
+    check("ShouldShow: Group only hides solo", not ns.ShouldShow(db, "elite", false) and ns.ShouldShow(db, "elite", true))
     choose("Solo only")
-    check("ShouldShow: Solo only hides in group", ns.ShouldShow(db, "elite", false, false) and not ns.ShouldShow(db, "elite", false, true))
+    check("ShouldShow: Solo only hides in group", ns.ShouldShow(db, "elite", false) and not ns.ShouldShow(db, "elite", true))
     for _, case in ipairs({ { true, true, "always" }, { true, false, "solo" }, { false, true, "group" }, { false, false, "never" } }) do
         db.showSolo, db.showInGroup = case[1], case[2]
         check("Show reads solo=" .. tostring(case[1]) .. " group=" .. tostring(case[2]) .. " as " .. case[3], ns.ShowChoice(db) == case[3])
@@ -2055,12 +2076,19 @@ end
 local function dragToZone(mode, side)
     for _, zone in ipairs(ns.MOCK_ZONES) do
         if zone.mode == mode and zone.side == side then
-            local l, b, r, t = ns.MockZoneSnapRect(zone)
+            local l, b, r, t = ns.MockZoneRect(zone)
             dragTo((l + r) / 2, (b + t) / 2)
             return
         end
     end
     error("missing snap zone " .. mode .. "/" .. side)
+end
+do -- closing the window mid-drag never delivers OnDragStop: the dragger must stop writing the settings
+    _G.GetCursorPosition = function() return 10, 10 end
+    mock.element.__script_OnDragStart()
+    local running = mock.dragger.__script_OnUpdate ~= nil
+    built[1].__script_OnHide()
+    check("hiding the options window during a drag stops the dragger", running and mock.dragger.__script_OnUpdate == nil)
 end
 dragToZone("badge", "topRight")
 check("dropping on the badge top-right spot snaps there", TrisThreatDB.mode == "badge" and TrisThreatDB.side == "topRight")
@@ -2162,10 +2190,6 @@ do
             end
         end
     end
-    check("no glow code is left: no glow frames, registries, helpers or test entry",
-        ns.CreateBroadGlow == nil and ns.PlaceBroadGlow == nil and ns.ShowBroadGlow == nil and ns.GetSafeGlowColor == nil
-        and ns.GLOW_COLOR == nil and ns.GLOW_ATLAS == nil and ns.GlowCoverage == nil and ns.safeGlows == nil
-        and ns.TestSafeGlow == nil and ns.FlashGlow == nil)
     TrisThreatDB.debugLog = true
     ns.Log.Clear("safe")
     ns.RefreshSafe()
@@ -2419,16 +2443,8 @@ do
     settle()
     check("Arrows switched off fades them out, the purple stays", ns.safeArrows.nameplate1 == nil and safe("nameplate1"))
     TrisThreatDB.arrows = true
-    -- Secret GUIDs (Forever instances) and a failing threat API must never raise an error.
-    local realGUID, stubThreat = _G.UnitGUID, _G.UnitThreatSituation
-    TrisThreatDB.safeTankGUID = "G-tank"
-    _G.UnitGUID = function() return SECRET end
-    local okSecretGuid, secretUnit = pcall(ns.GetSafeTankUnit)
-    check("secret GUID: the manual tank is not found, no error", okSecretGuid and secretUnit == nil)
-    check("secret GUID: safe-tank presence check does not error", pcall(ns.SafeTankGUIDPresent, "G-tank"))
-    _G.UnitGUID = function() return "G-tank" end
-    check("readable GUID: the manual tank is found", ns.GetSafeTankUnit() == "party1")
-    TrisThreatDB.safeTankGUID, _G.UnitGUID = nil, realGUID
+    -- A failing threat API must never raise an error.
+    local stubThreat = _G.UnitThreatSituation
     _G.UnitThreatSituation = function() error("threat API failed") end
     check("threat API error: safe refresh does not error", pcall(ns.RefreshSafe))
     check("threat API error: nameplate update does not error", pcall(ns.UpdateUnit, "nameplate1"))
@@ -2681,6 +2697,18 @@ do
     _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "DAMAGER" or "NONE" end
     scan()
     check("lost to a damage dealer: orange", rendered.nameplate1.color == ns.COLORS.warn)
+    -- Forever: a Paladin's aura (Righteous Fury) is no tank signal, so a damage-dealer Paladin holding it is orange, not teal.
+    local realAura, realClass = _G.UnitHasEffectivelyTankAura, _G.UnitClass
+    _G.UnitHasEffectivelyTankAura = function(unit) return unit == "party1" end
+    _G.UnitClass = function() return "Paladin", "PALADIN", 2 end
+    scan()
+    check("lost to a damage-dealer Paladin with an aura: orange, no off-tank", rendered.nameplate1.color == ns.COLORS.warn
+        and not ns.IsGroupTank("party1"))
+    _G.UnitClass = function() return "Druid", "DRUID", 11 end
+    scan()
+    check("lost to a Druid in Bear Form (aura): another tank, teal", rendered.nameplate1.color == ns.COLORS.offtank
+        and ns.IsGroupTank("party1"))
+    _G.UnitHasEffectivelyTankAura, _G.UnitClass = realAura, realClass
     _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "TANK" or "NONE" end
     scan()
     check("lost to another tank: still teal", rendered.nameplate1.color == ns.COLORS.offtank)
@@ -2788,6 +2816,15 @@ do
     TrisThreatDB.manaGoSaved = { Sound_SFXVolume = "0.5" }
     ns.RestoreManaGoVolume()
     check("ManaGo next login restores originals left by a crash", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+
+    -- a foreign key in the saved table (edited SavedVariables) is dropped, never written to the game
+    cvars.Sound_SFXVolume = "0.2"
+    cvars.Some_OtherCVar = "7"
+    TrisThreatDB.manaGoSaved = { Sound_SFXVolume = "0.5", Some_OtherCVar = "0" }
+    ns.RestoreManaGoVolume()
+    check("ManaGo restore writes only its own volume CVars back", cvars.Sound_SFXVolume == "0.5" and cvars.Some_OtherCVar == "7"
+        and TrisThreatDB.manaGoSaved == nil)
+    cvars.Some_OtherCVar = nil
 
     -- another addon changes the channel while ManaGo has it lowered: that value is theirs and stays
     timers = {}

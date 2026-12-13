@@ -1,7 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const fengariPath = process.env.WOWRAVOX_FENGARI || process.env.TRISTHREAT_FENGARI || "fengari";
-const { lua, lauxlib, lualib, to_luastring, to_jsstring } = require(fengariPath);
+const run = require("./fengari-run");
 
 const root = path.resolve(__dirname, "..");
 const load = (name) => fs.readFileSync(path.join(root, name), "utf8").replace(
@@ -14,9 +13,4 @@ const program = [
   fs.readFileSync(path.join(__dirname, "Test-LogStore.lua"), "utf8"),
 ].join("\n");
 
-const state = lauxlib.luaL_newstate();
-lualib.luaL_openlibs(state);
-if (lauxlib.luaL_dostring(state, to_luastring(program)) !== lua.LUA_OK) {
-  console.error(to_jsstring(lua.lua_tostring(state, -1)));
-  process.exit(1);
-}
+run(program);

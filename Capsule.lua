@@ -9,7 +9,6 @@ local safeTints = {}   -- unit token -> the safe enemy's purple, set and removed
 local safeArrows, arrowPool = {}, {} -- the safe enemy's Arrows
 local targetArrows = {} -- the target's arrows (same pool of frames)
 local safeSince = {} -- unit token -> GetTime() since it became a safe pick
-local scaledLogged = {} -- unit token -> "readable" / "secret" / "nil": last logged class of its threat percentage
 local preview       -- element shown on the target while the options window is open
 
 ----------------------------------------------------------------------------------------------------
@@ -27,7 +26,6 @@ local function getParts(plate)
     end
     return { uf = plate, bar = plate, blizzard = false }
 end
-ns.GetParts = getParts
 
 local function safeNumber(fn, obj)
     local ok, value = pcall(fn, obj)
@@ -168,7 +166,7 @@ local function buildCurve(kind)
     if not (C_CurveUtil and C_CurveUtil.CreateColorCurve and CreateColor) then return false end
     local ok, curve = pcall(C_CurveUtil.CreateColorCurve)
     if not ok or not curve then return false end
-    pcall(function()
+    local built = pcall(function()
         if curve.SetType and Enum and Enum.LuaCurveType then curve:SetType(Enum.LuaCurveType.Linear) end
         if kind == "lead" then
             for _, lead in ipairs({ 100, 200, 10000 }) do -- beyond 200 % keep the green
@@ -185,6 +183,7 @@ local function buildCurve(kind)
         local last = ns.GradientColor(100, kind ~= "dps")
         curve:AddPoint(10000, CreateColor(last[1], last[2], last[3], 1))
     end)
+    if not built then return false end -- never cache a half-built curve
     return curve
 end
 
@@ -202,12 +201,6 @@ local function curveColor(key, value)
     return { r, g, b }
 end
 
--- Used by /trist probe.
-function ns.ProbeCurve(value)
-    local color = curveColor("dps", value)
-    return color ~= nil, color
-end
-
 ----------------------------------------------------------------------------------------------------
 -- Threat reading (every API result is checked for secret values before it is compared)
 ----------------------------------------------------------------------------------------------------
@@ -219,14 +212,6 @@ local function readStatus(unit)
     if issecretvalue(status) then return false end
     return status
 end
-
--- A readable GUID or nil: on Forever UnitGUID can be secret in instances, and comparing a secret throws.
-local function guidOf(unit)
-    local ok, guid = pcall(UnitGUID, unit)
-    if ok and type(guid) == "string" and not issecretvalue(guid) then return guid end
-    return nil
-end
-ns.GuidOf = guidOf
 
 local function formatPercent(value, prefix)
     if value == nil then return "" end
@@ -289,121 +274,33 @@ end
 
 function ns.OthersOnThreatList(unit)
     if onList("pet", unit) then return true end
-    local prefix, count
-    if IsInRaid and IsInRaid() then prefix, count = "raid", GetNumGroupMembers()
-    elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers()
-    else return false end
-    for index = 1, count do
-        local member = prefix .. index
-        local same = UnitIsUnit(member, "player")
-        if same == nil or issecretvalue(same) or not same then
-            if onList(member, unit) or onList(prefix .. "pet" .. index, unit) then return true end
-        end
-    end
-    return false
+    return ns.EachGroupMember(function(member, index, prefix)
+        return onList(member, unit) or onList(prefix .. "pet" .. index, unit)
+    end) == true
 end
 
 -- Prefer a group tank; without an assigned tank, allow another group member or your pet to qualify.
 -- tanksOnly (the teal off-tank color): a healer or damage dealer holding it is no off-tank, only tanks and pets count.
 local function holderOf(unit, tanksOnly)
     local pet = holds("pet", unit) and "pet" or nil
-    local prefix, count
-    if IsInRaid and IsInRaid() then prefix, count = "raid", GetNumGroupMembers()
-    elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers()
-    else return pet end
-    local override = TrisThreatDB and TrisThreatDB.safeTankGUID
-    if override then
-        for index = 1, count do
-            local member = prefix .. index
-            local same = UnitIsUnit(member, "player")
-            if same ~= nil and not issecretvalue(same) and not same
-                and guidOf(member) == override then
-                return holds(member, unit) and member or nil
-            end
-        end
-        return nil
-    end
     local firstTank, firstMember, hasTankRole
-    for index = 1, count do
-        local member = prefix .. index
-        local same = UnitIsUnit(member, "player")
-        if same ~= nil and not issecretvalue(same) and not same then
-            local role = UnitGroupRolesAssigned(member)
-            local tankAura = false
-            if type(UnitHasEffectivelyTankAura) == "function" then
-                local ok, value = pcall(UnitHasEffectivelyTankAura, member)
-                tankAura = ok and value == true and not issecretvalue(value)
+    local mainTank = ns.EachGroupMember(function(member)
+        if ns.IsGroupTank(member) then
+            hasTankRole = true
+            if holds(member, unit) then
+                if isMainTank(member) then return member end
+                firstTank = firstTank or member
             end
-            if role == "TANK" or tankAura then
-                hasTankRole = true
-                if holds(member, unit) then
-                    if isMainTank(member) then return member end
-                    firstTank = firstTank or member
-                end
-            elseif not issecretvalue(role) and holds(member, unit) then
-                firstMember = firstMember or member
-            end
+        elseif holds(member, unit) then
+            firstMember = firstMember or member
         end
-    end
+    end)
+    if mainTank then return mainTank end
     if tanksOnly then return firstTank or pet end
     return firstTank or (hasTankRole and pet) or firstMember or pet
 end
 
 local function otherHolds(unit) return holderOf(unit, true) ~= nil end
-
-function ns.SafeTankGUIDPresent(guid)
-    local prefix, count
-    if IsInRaid and IsInRaid() then prefix, count = "raid", GetNumGroupMembers()
-    elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers()
-    else return false end
-    for index = 1, count do
-        local unit = prefix .. index
-        local same = UnitIsUnit(unit, "player")
-        if same ~= nil and not issecretvalue(same) and not same and guidOf(unit) == guid then return true end
-    end
-    return false
-end
-
-function ns.GetSafeTankUnit()
-    local db = TrisThreatDB
-    if db and db.safeTankGUID then
-        local prefix, count
-        if IsInRaid and IsInRaid() then prefix, count = "raid", GetNumGroupMembers()
-        elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers()
-        else return nil end
-        for index = 1, count do
-            local unit = prefix .. index
-            local same = UnitIsUnit(unit, "player")
-            if same ~= nil and not issecretvalue(same) and not same and guidOf(unit) == db.safeTankGUID then
-                return unit, "manual"
-            end
-        end
-        return nil
-    end
-    local prefix, count
-    if IsInRaid and IsInRaid() then prefix, count = "raid", GetNumGroupMembers()
-    elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers()
-    else return nil end
-    local best, bestRank
-    for index = 1, count do
-        local unit = prefix .. index
-        local same = UnitIsUnit(unit, "player")
-        if same ~= nil and not issecretvalue(same) and not same then
-            local rank
-            local assigned = type(GetPartyAssignment) == "function" and GetPartyAssignment("MAINTANK", unit)
-            if assigned == true and not issecretvalue(assigned) then rank = 0
-            elseif UnitGroupRolesAssigned(unit) == "TANK" then rank = 1
-            elseif type(UnitHasEffectivelyTankAura) == "function" then
-                local ok, aura = pcall(UnitHasEffectivelyTankAura, unit)
-                if ok and aura == true and not issecretvalue(aura) then rank = 2 end
-            end
-            if rank and (not bestRank or rank < bestRank) then best, bestRank = unit, rank end
-        end
-    end
-    if best then return best, "automatic" end
-    local targetHolder = UnitExists("target") and holderOf("target")
-    return targetHolder, targetHolder and "threat" or nil
-end
 
 local function safeClassification(unit)
     local value = UnitClassification and UnitClassification(unit)
@@ -424,13 +321,21 @@ local function visiblePlate(plate)
     return true
 end
 
-local function shouldDisplay(unit, db)
+-- attackable (an unreadable answer counts as yes), not dead (unreadable: alive). Also returns both values for the log.
+local function attackableAlive(unit)
     local attackable = UnitCanAttack("player", unit)
     if issecretvalue(attackable) then attackable = true end
     local dead = UnitIsDead(unit)
     if issecretvalue(dead) then dead = false end
-    return attackable and not dead and ns.ShouldShow(db, safeClassification(unit),
-        IsInInstance and IsInInstance() or false, IsInGroup and IsInGroup() or false)
+    return attackable and not dead, attackable, dead
+end
+
+local function passesFilter(unit, db)
+    return ns.ShouldShow(db, safeClassification(unit), IsInGroup and IsInGroup() or false)
+end
+
+local function shouldDisplay(unit, db)
+    return attackableAlive(unit) and passesFilter(unit, db)
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -441,7 +346,7 @@ function ns.UpdateUnit(unit, relative)
     local db = TrisThreatDB
     if not db then return end
     if db.threatScale == "relative" and relative == nil then
-        if ns.QueueRefresh then ns.QueueRefresh() else ns.RefreshAll() end
+        ns.QueueRefresh()
         return
     end
     local relativeRow = relative and relative[unit]
@@ -462,15 +367,6 @@ function ns.UpdateUnit(unit, relative)
     local color = ns.COLORS[ns.StatusColorKey(status, role, offTank)] or ns.COLORS.unknown
     local relativeFallback = relativeRow and relativeRow.fallback == true
     local _, _, _, scaled = pcall(UnitDetailedThreatSituation, "player", unit)
-    -- Diagnostic: can the threat percentage be compared in Lua (readable) or only displayed (secret)? One line per change.
-    if db.debugLog == true then
-        local class = scaled == nil and "nil" or (issecretvalue(scaled) and "secret" or "readable")
-        if scaledLogged[unit] ~= class then
-            scaledLogged[unit] = class
-            ns.DebugLog("safe", unit .. " threat percent " .. class .. (class == "readable" and (" " .. tostring(scaled)) or "")
-                .. ", role " .. tostring(role) .. ", status " .. (status == false and "secret" or tostring(status)))
-        end
-    end
     -- Strip fill: value on [low, high]. Secret numbers are fine, the engine computes the fill.
     local fill, low, high = scaled, 0, 100
     local text = formatPercent(scaled) -- 0..100, 100 % = the aggro changes hands
@@ -506,8 +402,7 @@ function ns.UpdateUnit(unit, relative)
         -- A tank that lost the enemy; the fill shows how close it is to taking it back. Color by who has it: a healer deep
         -- dark red, a damage dealer orange, nobody readable red (a tank or pet holding it is the teal off-tank above).
         local holder = holderOf(unit)
-        local holderRole = holder and holder ~= "pet" and UnitGroupRolesAssigned(holder)
-        if issecretvalue(holderRole) then holderRole = nil end
+        local holderRole = holder and holder ~= "pet" and ns.GroupRole(holder)
         if holderRole == "HEALER" then color = ns.COLORS.healerHolds
         elseif holderRole == "DAMAGER" or holderRole == "NONE" then color = ns.COLORS.warn
         else color = ns.COLORS.bad end
@@ -622,11 +517,11 @@ local function syncSafe(registry, pool, field, unit, on, make, place)
     if not on then
         if g and not g.removing then
             g.removing = true
-            ns.FadeBroadGlow(g, g:GetAlpha(), 0, 0.1, function()
+            ns.FadeArrows(g, g:GetAlpha(), 0, 0.1, function()
                 if registry[unit] ~= g or not g.removing then return end
                 registry[unit] = nil
                 if active[unit] and active[unit][field] == g then active[unit][field] = nil end
-                ns.DetachBroadGlow(g)
+                ns.DetachArrows(g)
                 pool[#pool + 1] = g
             end)
         end
@@ -642,13 +537,12 @@ local function syncSafe(registry, pool, field, unit, on, make, place)
     if active[unit] then active[unit][field] = g end
     place(g)
     g:Show()
-    if needsFade then ns.FadeBroadGlow(g, g:GetAlpha(), 1, 0.15) end
+    if needsFade then ns.FadeArrows(g, g:GetAlpha(), 1, 0.15) end
 end
 
 -- The target's larger nameplate (its UnitFrame, which carries bar, name and our parts) grows to
--- db.targetScale. Probed in game (/trist scale): SetScale on a Blizzard plate frame works in and out of combat, is not
--- protected, and Blizzard does not reset it. Plates are recycled, so the old scale is put back whenever the indicator
--- goes off, the unit changes plate or the plate is removed.
+-- db.targetScale. SetScale on the UnitFrame is not protected and Blizzard does not reset it; recycled plates get the
+-- old scale back whenever the indicator goes off, the unit changes plate or the plate is removed.
 local scaledPlates = {} -- unit token -> { uf = UnitFrame, old = scale before we touched it }
 local function resetPlateScale(unit)
     local s = scaledPlates[unit]
@@ -679,30 +573,13 @@ local function syncPlateScale(unit, plate, size) -- size: the scale to give the 
     if not s.pinned then
         local okS, w, h = pcall(plate.GetSize, plate)
         if okS and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 and not issecretvalue(w) and not issecretvalue(h) then
-            s.pinned, s.plate, s.w, s.h = true, plate, w, h
+            s.pinned, s.plate = true, plate
             pcall(s.uf.ClearAllPoints, s.uf)
             pcall(s.uf.SetPoint, s.uf, "CENTER", plate, "CENTER", 0, 0)
             pcall(s.uf.SetSize, s.uf, w, h)
         end
     end
     pcall(s.uf.SetScale, s.uf, size)
-    if TrisThreatDB and TrisThreatDB.debugLog == true and not s.logged then -- one measurement per scaled plate (/trist log)
-        s.logged = true
-        local function num(frame, method)
-            if not frame then return "-" end
-            local ok, v = pcall(frame[method], frame)
-            return ok and type(v) == "number" and not issecretvalue(v) and ("%.1f"):format(v) or "?"
-        end
-        local function measure(label)
-            local uf, container = s.uf, s.uf.HealthBarsContainer
-            ns.DebugLog("scale", ("%s %s: pinned %s (plate size %sx%s), scale %s, uf %sx%s, bar %sx%s, plate %sx%s, effective %s"):format(
-                unit, label, tostring(s.pinned == true), tostring(s.w), tostring(s.h),
-                num(uf, "GetScale"), num(uf, "GetWidth"), num(uf, "GetHeight"), num(container, "GetWidth"), num(container, "GetHeight"),
-                num(plate, "GetWidth"), num(plate, "GetHeight"), num(uf, "GetEffectiveScale")))
-        end
-        pcall(measure, "now")
-        C_Timer.After(0.3, function() pcall(measure, "0.3 s later") end)
-    end
 end
 
 -- One plate's marks. safeOn: it is the safe pick (Arrows: arrows). tintOn: its bar shows the safe purple (the safe
@@ -747,7 +624,7 @@ local function safeInfo(unit, status, holder, plate)
     }
 end
 
-if ns.Log then ns.Log.SetCap("safe", 600); ns.Log.SetCap("scale", 60); ns.Log.SetCap("reach", 20) end
+if ns.Log then ns.Log.SetCap("safe", 600) end
 
 local function show(value)
     if value == nil then return "-" end
@@ -850,14 +727,9 @@ function ns.RefreshSafe()
             local unit = plateUnit(plate)
             if unit then
                 plates[unit] = plate
-                local attackable = UnitCanAttack("player", unit)
-                if issecretvalue(attackable) then attackable = true end
-                local dead = UnitIsDead(unit)
-                if issecretvalue(dead) then dead = false end
-                if targetPlate and plate == targetPlate and attackable and not dead then targetUnit = unit end
-                local showUnit = safeWanted and attackable and not dead
-                    and ns.ShouldShow(db, safeClassification(unit), IsInInstance and IsInInstance() or false,
-                        IsInGroup and IsInGroup() or false)
+                local alive, attackable, dead = attackableAlive(unit)
+                if targetPlate and plate == targetPlate and alive then targetUnit = unit end
+                local showUnit = safeWanted and alive and passesFilter(unit, db)
                 if not safeWanted then
                     -- nothing to decide for the safe pick
                 elseif showUnit then
@@ -1042,10 +914,6 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         local role = ns.GetRole()
         if role ~= lastRole then lastRole = role; dirty = true end
     else
-        if event == "GROUP_ROSTER_UPDATE" and TrisThreatDB.safeTankGUID
-            and not ns.SafeTankGUIDPresent(TrisThreatDB.safeTankGUID) then
-            TrisThreatDB.safeTankGUID = nil
-        end
         lastRole = ns.GetRole()
         dirty = true
     end

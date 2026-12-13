@@ -416,10 +416,9 @@ local function buildMock(parent, y)
         for _, f in ipairs(mock.zones) do
             local l, b, r, t = ns.MockZoneRect(f.zone)
             f.rect = { l, b, r, t }
-            local sl, sb, sr, st = ns.MockZoneSnapRect(f.zone)
-            f.snapRect = { sl, sb, sr, st }
+            f.snapRect = f.rect -- the drop dot sits at the center of the spot's rect
             f:ClearAllPoints()
-            f:SetPoint("CENTER", panel, "BOTTOMLEFT", (sl + sr) / 2, (sb + st) / 2)
+            f:SetPoint("CENTER", panel, "BOTTOMLEFT", (l + r) / 2, (b + t) / 2)
             f:Show()
         end
         if fresh then
@@ -469,11 +468,15 @@ local function buildMock(parent, y)
             end
         end)
     end)
-    el:SetScript("OnDragStop", function()
+    local function stopDrag()
         dragger:SetScript("OnUpdate", nil)
         hideZones()
+    end
+    el:SetScript("OnDragStop", function()
+        stopDrag()
         if ns.RefreshOptions then ns.RefreshOptions() end -- the Mode dropdown follows the drop
     end)
+    mock.stopDrag = stopDrag -- closing the window mid-drag never delivers OnDragStop; the dragger would keep writing the settings
     mock.dragger = dragger -- the smoke test drives the drag through these
     ns.mock = mock
 end
@@ -579,23 +582,13 @@ local function build()
     end)
     mock.percentText = label(frame, "", "GameFontNormal")
     mock.percentText:SetPoint("LEFT", previewSlider, "RIGHT", 10, 0)
-    local off = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
-    off:SetSize(24, 24)
-    off:SetPoint("TOPLEFT", frame, "TOPLEFT", COL2 + 176, y + 5)
-    local offLabel = label(frame, "Off-tank")
-    offLabel:SetPoint("LEFT", off, "RIGHT", 2, 0)
-    addTooltip(off, "Off-tank")
-    off:SetScript("OnClick", function(self)
-        ns.previewOffTank = self:GetChecked() and true or false
-        ns.RefreshMock()
-        ns.ShowPreview()
-    end)
+    local off = checkbox(frame, "Off-tank", COL2 + 178, y + 5, { get = function() return ns.previewOffTank end,
+        set = function(_, value) ns.previewOffTank = value end }, function() ns.RefreshMock(); ns.ShowPreview() end)
 
     -- Accordion under the preview: a header bar with +/-, the content below it. One section is open at a time (or none);
     -- opening one closes the other, and the content slides open and shut. Every time the window opens, Threat Bar is open.
     local sections, SLIDE = {}, 14 -- SLIDE: how fast the height catches up (1/s)
     local openKey = "threatBar"
-    TrisThreatDB.openSection = nil -- no longer saved
     ns.OpenSection = function() return openKey end
     ns.optionSections = sections
     -- The nameplate preview belongs to the Threat Bar section and shows only while it is open.
@@ -609,7 +602,7 @@ local function build()
     ns.UpdateOffTankCheck = function()
         local shown = hasNameplatePreview() and ns.GetRole() == "tank"
         off:SetShown(shown)
-        offLabel:SetShown(shown)
+        off.label:SetShown(shown)
     end
     local driver = CreateFrame("Frame", nil, frame)
     local function relayout()
@@ -738,7 +731,7 @@ local function build()
     y = y - 26
     checkbox(bar, "Number on the strip", COL1, y, "stripText")
     y = y - 26
-    local legend = label(bar, "Green at 0 % threat, red at 100 %. A tank sees its lead: green when large, yellow when small. Lost it: orange (a damage dealer has it), dark red (a healer), teal (a tank).", "GameFontNormalSmall")
+    local legend = label(bar, "Green at 0 % threat, red at 100 %. A tank sees its lead: green when large, yellow when small. Lost it: orange (a damage dealer has it), dark red (a healer), teal (a tank), red (unknown).", "GameFontNormalSmall")
     legend:SetPoint("TOPLEFT", bar, "TOPLEFT", COL2 + 2, lookTop)
     legend:SetWidth(COLW)
     legend:SetJustifyH("LEFT")
@@ -963,17 +956,9 @@ local function build()
     layoutIndicators()
 
     local general = section("general", "General", 34)
-    -- The minimap flag lives in a sub-table and is stored inverted (hide), so this box is built by hand.
-    local mini = CreateFrame("CheckButton", nil, general, "UICheckButtonTemplate")
-    mini:SetPoint("TOPLEFT", general, "TOPLEFT", COL1 - 2, -6)
-    mini:SetSize(24, 24)
-    label(general, "Show minimap icon"):SetPoint("LEFT", mini, "RIGHT", 2, 0)
-    addTooltip(mini, "Show minimap icon")
-    mini:SetScript("OnClick", function(self)
-        TrisThreatDB.minimap.hide = not self:GetChecked()
-        if ns.ApplyMinimap then ns.ApplyMinimap() end
-    end)
-    frame.minimapShow = mini
+    -- Stored inverted (minimap.hide).
+    checkbox(general, "Show minimap icon", COL1, -6, { get = function(db) return not db.minimap.hide end,
+        set = function(db, value) db.minimap.hide = not value end }, function() if ns.ApplyMinimap then ns.ApplyMinimap() end end)
 
     local manaBox = section("manaGo", "ManaGo", ns.ManaGoOptionsHeight, { key = { "manaGo", "enabled" }, tip = "Enable ManaGo",
         after = function() if ns.RefreshManaGo then ns.RefreshManaGo() end; if ns.RefreshOptions then ns.RefreshOptions() end end })
@@ -1075,6 +1060,7 @@ local function build()
     indicatorsReady = true
 
     frame:SetScript("OnHide", function()
+        mock.stopDrag()
         ns.HidePreview()
         ns.RefreshThreatList()
         if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles hide again
@@ -1113,7 +1099,6 @@ local function refresh()
     end
     ns.RefreshMock()
     if ns.UpdateOffTankCheck then ns.UpdateOffTankCheck() end
-    if frame.minimapShow then frame.minimapShow:SetChecked(not TrisThreatDB.minimap.hide) end
 end
 ns.RefreshOptions = refresh
 function ns.SyncThreatListSection() -- the list resets its test mode when combat starts
@@ -1128,8 +1113,8 @@ function ns.ToggleOptions()
 end
 
 SLASH_TRISTHREAT1 = "/tristhreat"
-SLASH_TRISTHREAT2 = "/trist" -- /tt is taken by the game (whisper target)
-SLASH_TRISTHREAT3 = "/tt"
+SLASH_TRISTHREAT2 = "/trist"
+SLASH_TRISTHREAT3 = "/tt" -- the game claims /tt (whisper target) where it can; this alias only works where it is free
 -- /trist dump: writes the structure of the target's nameplate (frames, regions, anchors, textures) to the
 -- "dump" log stream (ns.Log, saved on /reload) so the skin integration can be built against what the client really has.
 if ns.Log then ns.Log.SetCap("dump", 400) end
@@ -1204,92 +1189,10 @@ local function toggleLog()
     print("|cffe0ad3dTrisThreat|r: " .. (TrisThreatDB.debugLog and L["Diagnostic log on."] or L["Diagnostic log off."]))
 end
 
--- /trist scale <n>: probe for a possible "grow the nameplate" indicator. Sets the target's nameplate UnitFrame scale to
--- n (0.5..2), reports what the client says before/after and again 1 s later (does something rewrite it?), and puts it
--- back to its old scale after 10 s. Try it out of combat, after re-targeting, and in combat.
-local function scaleProbe(arg)
-    local tag = "|cffe0ad3dTrisThreat|r scale: "
-    local n = tonumber(arg)
-    if not n then print(tag .. "usage: /trist scale 1.5  (target an enemy first; 1 = normal)"); return end
-    n = math.max(0.5, math.min(2, n))
-    local plate = C_NamePlate.GetNamePlateForUnit("target")
-    local uf = plate and plate.UnitFrame
-    if not uf then print(tag .. "no nameplate on your target - target an enemy whose plate is visible"); return end
-    local function state()
-        local okScale, scale = pcall(uf.GetScale, uf)
-        local okEff, eff = pcall(uf.GetEffectiveScale, uf)
-        local okP, protected = pcall(uf.IsProtected, uf)
-        local okF, forbidden = pcall(uf.IsForbidden, uf)
-        local function v(ok, x) return not ok and "error" or (issecretvalue and issecretvalue(x)) and "secret" or tostring(x) end
-        return "scale " .. v(okScale, scale) .. ", effective " .. v(okEff, eff) .. ", protected " .. v(okP, protected)
-            .. ", forbidden " .. v(okF, forbidden) .. ", combat " .. tostring(InCombatLockdown and InCombatLockdown())
-    end
-    local okOld, old = pcall(uf.GetScale, uf)
-    print(tag .. "before: " .. state())
-    local ok, err = pcall(uf.SetScale, uf, n)
-    print(tag .. "SetScale(" .. n .. ") " .. (ok and "ok" or ("FAILED: " .. tostring(err))) .. " -> " .. state())
-    C_Timer.After(1, function() print(tag .. "1 s later: " .. state()) end)
-    C_Timer.After(10, function()
-        if uf:GetScale() == n then pcall(uf.SetScale, uf, okOld and type(old) == "number" and old or 1) end
-        print(tag .. "10 s: back to " .. state())
-    end)
-end
-
 SlashCmdList["TRISTHREAT"] = function(message)
-    if (message or ""):lower():match("^%s*log") then toggleLog(); return end
-    if (message or ""):lower():match("^%s*dump") then dumpNameplate(); return end
-    if (message or ""):lower():match("^%s*safe") then ns.SafeReport(); return end
-    local scaleArg = (message or ""):lower():match("^%s*scale%s*(.*)")
-    if scaleArg then scaleProbe(scaleArg); return end
-    if (message or ""):lower():match("^%s*probe") then
-        local ok = ns.ProbeCurve(70)
-        print("|cffe0ad3dTrisThreat|r probe: color curve " .. (ok and "works for plain numbers" or "NOT available"))
-        if UnitExists("target") then
-            local _, _, scaled = UnitDetailedThreatSituation("player", "target")
-            local okTarget, color = ns.ProbeCurve(scaled)
-            print("|cffe0ad3dTrisThreat|r probe: target threat " .. (scaled == nil and "none" or "read")
-                .. ", curve " .. (okTarget and "OK" or "FAILED") .. (color and "" or ""))
-            local lead = UnitThreatPercentageOfLead and UnitThreatPercentageOfLead("player", "target")
-            local okLead = ns.ProbeCurve(lead)
-            print("|cffe0ad3dTrisThreat|r probe: lead " .. (lead == nil and "none" or (issecretvalue and issecretvalue(lead)) and "secret" or tostring(lead))
-                .. ", curve " .. (okLead and "OK" or "FAILED"))
-        end
-        if UnitExists("target") then
-            -- Show the same target, holder-role, status, and lead inputs used by the safe-target selection.
-            local seen = {}
-            local tokens = { "pet" }
-            if IsInRaid and IsInRaid() then
-                for index = 1, GetNumGroupMembers() do tokens[#tokens + 1] = "raid" .. index end
-            elseif IsInGroup and IsInGroup() then
-                for index = 1, GetNumSubgroupMembers() do tokens[#tokens + 1] = "party" .. index end
-            end
-            local function probeValue(value)
-                if value == nil then return "none" end
-                if issecretvalue and issecretvalue(value) then return "secret" end
-                return tostring(value)
-            end
-            for _, token in ipairs(tokens) do
-                if UnitExists(token) then
-                    local same = UnitIsUnit(token .. "target", "target")
-                    local status = UnitThreatSituation(token, "target")
-                    local role = token == "pet" and "pet" or UnitGroupRolesAssigned(token)
-                    local leadStatus, leadAvailable = nil, type(UnitThreatLeadSituation) == "function"
-                    if leadAvailable then
-                        local ok, value = pcall(UnitThreatLeadSituation, token, "target")
-                        if ok then leadStatus = value else leadStatus = "error" end
-                    end
-                    seen[#seen + 1] = token .. " role: " .. probeValue(role)
-                        .. ", targets: " .. probeValue(same)
-                        .. ", threat status: " .. probeValue(status)
-                        .. ", lead state: " .. (leadAvailable and probeValue(leadStatus) or "API unavailable")
-                end
-            end
-            print("|cffe0ad3dTrisThreat|r probe: safe target - " .. (#seen > 0 and table.concat(seen, "; ") or "no group member or pet"))
-        end
-        if not UnitExists("target") then
-            print("|cffe0ad3dTrisThreat|r probe: no target - target an enemy in combat and run /trist probe again")
-        end
-        return
-    end
+    local msg = (message or ""):lower()
+    if msg:match("^%s*log") then toggleLog(); return end
+    if msg:match("^%s*dump") then dumpNameplate(); return end
+    if msg:match("^%s*safe") then ns.SafeReport(); return end
     ns.ToggleOptions()
 end

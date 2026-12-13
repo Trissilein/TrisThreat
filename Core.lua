@@ -40,7 +40,6 @@ ns.defaults = {
     targetArrowRightX = 0,
     targetScaleUp = true, -- the target's nameplate grows
     targetScale = 1.3,   -- nameplate scale of the target (1..2 in steps of 0.1)
-    safeTankGUID = nil,  -- optional per-group override for safe-target heuristics
     showInGroup = true,
     showSolo = true,
     hideTrivial = true,
@@ -51,6 +50,15 @@ ns.defaults = {
 local ROLE_CHOICES = { auto = true, tank = true, damage = true, healer = true }
 local DISPLAY_MODES = { floating = true, badge = true, segment = true, strip = true }
 local SIDES = { left = true, right = true, top = true, topRight = true, bottom = true }
+
+-- Settings that no longer exist; dropped from every saved file on load.
+local RETIRED = {
+    "glow", "safeGlow", "safeGlowColor", "glowReach", "glowStrength", "glowFeather", "glowWidth", "glowOffset", -- aggro and safe glow (the safe enemy is a purple bar now)
+    "value", "offTank",     -- the number is chosen automatically, the off-tank color is always on
+    "safeReport", "dump",   -- diagnostics now live in the ns.Log streams "safe" and "dump"
+    "safeTankGUID",         -- per-group tank override, no UI since 0.3.0
+    "openSection",          -- the window always opens on the Threat Bar section
+}
 
 local function clamp(value, low, high, fallback)
     value = tonumber(value)
@@ -83,11 +91,6 @@ function ns.NormalizeDB(db)
         if db[key] == nil then db[key] = d[key] end
         db[key] = db[key] == true
     end
-    -- retired: the aggro glow, the safe glow (now a purple bar tint) and the safe enemy's larger nameplate
-    db.glow, db.safeGlow, db.safeGlowColor, db.scaleUp, db.scaleMax = nil, nil, nil, nil, nil
-    db.glowReach, db.glowStrength, db.glowFeather, db.glowLength, db.glowX, db.glowY = nil, nil, nil, nil, nil, nil
-    db.glowWidth, db.glowOffset = nil, nil
-    db.safeTankGUID = type(db.safeTankGUID) == "string" and db.safeTankGUID or nil
     local safeColor = type(db.safeColor) == "table" and db.safeColor or d.safeColor
     db.safeColor = {
         clamp(safeColor[1], 0, 1, d.safeColor[1]),
@@ -108,9 +111,8 @@ function ns.NormalizeDB(db)
     local legacyOnlyInstances = db.onlyInstances == true
     if db.showInGroup == nil then db.showInGroup = d.showInGroup else db.showInGroup = db.showInGroup == true end
     if db.showSolo == nil then db.showSolo = not legacyOnlyInstances else db.showSolo = db.showSolo == true end
-    db.onlyInstances = nil
-    db.value, db.offTank = nil, nil -- retired settings: the number is chosen automatically, off-tank color is always on
-    db.safeReport, db.dump = nil, nil -- legacy diagnostics: now in the TrisLogs-backed ns.Log streams "safe" and "dump"
+    db.onlyInstances = nil -- replaced by showSolo (mapped above)
+    for _, key in ipairs(RETIRED) do db[key] = nil end
     db.minimap = type(db.minimap) == "table" and db.minimap or {}
     db.minimap.hide = db.minimap.hide == true
     if ns.NormalizeManaGo then db.manaGo = ns.NormalizeManaGo(db.manaGo) end
@@ -162,31 +164,54 @@ function ns.ResolveRole(api)
     return "damage", "default"
 end
 
--- Another group member who tanks: assigned TANK role, or a readable tank form/stance/aura.
-local function otherTankInGroup()
+-- Calls fn(unit, index, prefix) for every group member except the player (party1..4 or raid1..N) and returns the
+-- first truthy result. An entry whose UnitIsUnit(unit, "player") is unreadable is skipped: it could be the player.
+function ns.EachGroupMember(fn)
     local prefix, count
     if IsInRaid and IsInRaid() then prefix, count = "raid", GetNumGroupMembers()
     elseif IsInGroup and IsInGroup() then prefix, count = "party", GetNumSubgroupMembers()
-    else return false end
+    else return nil end
     for index = 1, count do
-        local member = prefix .. index
-        local same = UnitIsUnit(member, "player")
-        if same ~= nil and not issecretvalue(same) and not same and UnitExists(member) then
-            local role = UnitGroupRolesAssigned and UnitGroupRolesAssigned(member)
-            if role == "TANK" then return true end
-            local _, class = UnitClass(member)
-            local shieldClass = not GetSpecialization and (class == "WARRIOR" or class == "PALADIN")
-            -- Bear Form and the like count; on Forever a Warrior's or Paladin's aura does not (their shield
-            -- decides, and other players' gear is not readable without inspecting them).
-            if UnitHasEffectivelyTankAura and not shieldClass then
-                local ok, tank = pcall(UnitHasEffectivelyTankAura, member)
-                if ok and tank == true then return true end
-            end
+        local unit = prefix .. index
+        local same = UnitIsUnit(unit, "player")
+        if same ~= nil and not issecretvalue(same) and not same then
+            local result = fn(unit, index, prefix)
+            if result then return result end
         end
     end
-    return false
+    return nil
 end
-ns.OtherTankInGroup = otherTankInGroup
+
+-- Another unit's group role / class, nil when unknown or secret (comparing a secret value throws).
+function ns.GroupRole(unit)
+    local role = UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
+    if role == nil or issecretvalue(role) then return nil end
+    return role
+end
+local function classOf(unit)
+    if not UnitClass then return nil end
+    local _, class = UnitClass(unit)
+    if class == nil or issecretvalue(class) then return nil end
+    return class
+end
+
+-- Does this group member tank: the assigned TANK role, or a readable tank form/stance/aura (Bear Form and the like).
+-- On Forever a Warrior's or Paladin's aura does not count (Righteous Fury or a stance on a two-hander is no tank; their
+-- shield decides, and other players' gear is not readable without inspecting them).
+function ns.IsGroupTank(unit)
+    if ns.GroupRole(unit) == "TANK" then return true end
+    if type(UnitHasEffectivelyTankAura) ~= "function" then return false end
+    local class = classOf(unit)
+    if not GetSpecialization and (class == "WARRIOR" or class == "PALADIN") then return false end
+    local ok, tank = pcall(UnitHasEffectivelyTankAura, unit)
+    return ok and not issecretvalue(tank) and tank == true
+end
+
+local function otherTankInGroup()
+    return ns.EachGroupMember(function(member)
+        return UnitExists(member) and ns.IsGroupTank(member)
+    end) == true
+end
 
 -- Points spent in one talent tab across client versions (Classic: name, icon, pointsSpent, fileName;
 -- later: id, name, description, icon, pointsSpent, ...). nil when the client has no tabbed talents.
@@ -392,7 +417,7 @@ end
 ----------------------------------------------------------------------------------------------------
 
 -- classification: UnitClassification token or nil; inGroup: boolean.
-function ns.ShouldShow(db, classification, inInstance, inGroup)
+function ns.ShouldShow(db, classification, inGroup)
     if not db.enabled then return false end
     if inGroup and not db.showInGroup then return false end
     if not inGroup and not db.showSolo then return false end
@@ -540,9 +565,6 @@ function ns.MockZoneRect(zone)
     local b = p[1]:find("BOTTOM") and ay or p[1]:find("TOP") and ay - spec.h or ay - spec.h / 2
     return l, b, l + w, b + spec.h
 end
-
--- The drop dot sits at the center of the spot's rect.
-ns.MockZoneSnapRect = ns.MockZoneRect
 
 -- Each snap spot is a dot at the center of its rect. Index of the dot closest to (x, y) within 22 px, or nil.
 function ns.PickMockZone(x, y, rects)

@@ -97,6 +97,39 @@ function ns.BuildManaGoOptions(box)
         end
     end
 
+    -- Label + dropdown for config()[field]; entries are { key, label }. Returns a function that shows the stored value.
+    -- localize: labels are game-UI keys for L[] (false: shown as written); after: runs after a pick.
+    local function menu(key, y, field, entries, localize, tip, after)
+        local label = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        label:SetPoint("TOPLEFT", box, "TOPLEFT", 18, y)
+        label:SetText(L[key])
+        local dd = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
+        dd:SetPoint("TOPLEFT", box, "TOPLEFT", 190, y + 8)
+        UIDropDownMenu_SetWidth(dd, 220)
+        dropdownTip(dd, key, tip)
+        local function textOf(entry) return localize and L[entry.label] or entry.label end
+        UIDropDownMenu_Initialize(dd, function()
+            for _, entry in ipairs(entries) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = textOf(entry)
+                info.checked = config()[field] == entry.key
+                info.func = function()
+                    config()[field] = entry.key
+                    UIDropDownMenu_SetText(dd, textOf(entry))
+                    if after then after() end
+                end
+                UIDropDownMenu_AddButton(info)
+            end
+        end)
+        return function()
+            local shown = ""
+            for _, entry in ipairs(entries) do
+                if entry.key == config()[field] then shown = textOf(entry) end
+            end
+            UIDropDownMenu_SetText(dd, shown)
+        end
+    end
+
     -- The on/off switch of the feature is in the section header (Options.lua).
     local auto = checkBox("Automatically show group healers", 16, -12, "auto", TIPS.auto)
     local locked = checkBox("Lock ManaGo", 310, -12, "locked", TIPS.lock)
@@ -106,62 +139,12 @@ function ns.BuildManaGoOptions(box)
     end, "Reset ManaGo", TIPS.reset)
 
     -- Show always, only in combat, or only out of combat (bubbles stay visible while the settings window is open).
-    local visLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    visLabel:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -48)
-    visLabel:SetText(L["Visibility"])
-    local visibility = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
-    visibility:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -40)
-    UIDropDownMenu_SetWidth(visibility, 220)
-    dropdownTip(visibility, "Visibility", TIPS.visibility)
-    local VIS = { { key = "always", label = "Always" }, { key = "combat", label = "In Combat" }, { key = "idle", label = "Out of Combat" } }
-    local function visText(key)
-        for _, entry in ipairs(VIS) do
-            if entry.key == key then return L[entry.label] end
-        end
-        return ""
-    end
-    UIDropDownMenu_Initialize(visibility, function()
-        for _, entry in ipairs(VIS) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = L[entry.label]
-            info.checked = config().visibility == entry.key
-            info.func = function()
-                config().visibility = entry.key
-                UIDropDownMenu_SetText(visibility, L[entry.label])
-                apply()
-            end
-            UIDropDownMenu_AddButton(info)
-        end
-    end)
+    local showVisibility = menu("Visibility", -48, "visibility", { { key = "always", label = "Always" },
+        { key = "combat", label = "In Combat" }, { key = "idle", label = "Out of Combat" } }, true, TIPS.visibility, apply)
 
     -- Where the bubbles show: only in dungeons and raids (default) or everywhere (open settings always show them).
-    local zoneLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    zoneLabel:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -78)
-    zoneLabel:SetText(L["Show in"])
-    local zone = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
-    zone:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -70)
-    UIDropDownMenu_SetWidth(zone, 220)
-    dropdownTip(zone, "Show in", TIPS.zone)
-    local ZONES = { { key = "instance", label = "Dungeons and raids" }, { key = "everywhere", label = "Everywhere" } }
-    local function zoneText(key)
-        for _, entry in ipairs(ZONES) do
-            if entry.key == key then return L[entry.label] end
-        end
-        return ""
-    end
-    UIDropDownMenu_Initialize(zone, function()
-        for _, entry in ipairs(ZONES) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = L[entry.label]
-            info.checked = config().zone == entry.key
-            info.func = function()
-                config().zone = entry.key
-                UIDropDownMenu_SetText(zone, L[entry.label])
-                apply()
-            end
-            UIDropDownMenu_AddButton(info)
-        end
-    end)
+    local showZone = menu("Show in", -78, "zone", { { key = "instance", label = "Dungeons and raids" },
+        { key = "everywhere", label = "Everywhere" } }, true, TIPS.zone, apply)
 
     -- Warning sound: a button that opens a scrolling menu (the list can hold hundreds of shared sounds). Picking one
     -- stores its key and plays it once; the menu stays open until a click elsewhere, to try several. Groups: Built-in (SOUNDKIT) and SharedMedia (LibSharedMedia-3.0, if present).
@@ -231,31 +214,7 @@ function ns.BuildManaGoOptions(box)
     button(L["Play"], 450, -104, 110, function() ns.PlayManaGoSound(config().warnSound) end, "Play", TIPS.play)
 
     -- Channel (PlaySound's second argument) and volume (% of that channel's own volume setting, see ManaGo.lua).
-    local channelLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    channelLabel:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -138)
-    channelLabel:SetText(L["Sound channel"])
-    local channel = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
-    channel:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -130)
-    UIDropDownMenu_SetWidth(channel, 220)
-    dropdownTip(channel, "Sound channel", TIPS.channel)
-    local function channelText(key)
-        for _, entry in ipairs(ns.MANAGO_CHANNELS) do
-            if entry.key == key then return L[entry.label] end
-        end
-        return ""
-    end
-    UIDropDownMenu_Initialize(channel, function()
-        for _, entry in ipairs(ns.MANAGO_CHANNELS) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = L[entry.label]
-            info.checked = config().warnChannel == entry.key
-            info.func = function()
-                config().warnChannel = entry.key
-                UIDropDownMenu_SetText(channel, L[entry.label])
-            end
-            UIDropDownMenu_AddButton(info)
-        end
-    end)
+    local showChannel = menu("Sound channel", -138, "warnChannel", ns.MANAGO_CHANNELS, true, TIPS.channel)
 
     local showVolume = slider("Sound volume", -168, 0, 100, 5, "warnVolume", nil, TIPS.volume)
     local alarm = ns.MANAGO_ALARM
@@ -270,32 +229,8 @@ function ns.BuildManaGoOptions(box)
     button(L["Test"], 450, -258, 110, function() ns.TestManaGoWarning() end, "Test", TIPS.textTest)
 
     -- Language of the mana line a bubble click sends to the group (the group may not speak the game's language).
-    local langLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    langLabel:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -298)
-    langLabel:SetText(L["Chat language"])
-    local lang = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
-    lang:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -290)
-    UIDropDownMenu_SetWidth(lang, 220)
-    dropdownTip(lang, "Chat language", TIPS.callLang)
-    local LANGS = { { key = "en", label = "English" }, { key = "de", label = "Deutsch" } }
-    local function langText(key)
-        for _, entry in ipairs(LANGS) do
-            if entry.key == key then return entry.label end
-        end
-        return ""
-    end
-    UIDropDownMenu_Initialize(lang, function()
-        for _, entry in ipairs(LANGS) do
-            local info = UIDropDownMenu_CreateInfo()
-            info.text = entry.label
-            info.checked = config().callLang == entry.key
-            info.func = function()
-                config().callLang = entry.key
-                UIDropDownMenu_SetText(lang, entry.label)
-            end
-            UIDropDownMenu_AddButton(info)
-        end
-    end)
+    local showLang = menu("Chat language", -298, "callLang", { { key = "en", label = "English" },
+        { key = "de", label = "Deutsch" } }, false, TIPS.callLang)
 
     local hint = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     hint:SetPoint("TOPLEFT", box, "TOPLEFT", 18, -326)
@@ -309,11 +244,11 @@ function ns.BuildManaGoOptions(box)
         locked:SetChecked(c.locked == true)
         speak:SetChecked(c.speakPull == true)
         warning:SetChecked(c.pullText ~= false)
-        UIDropDownMenu_SetText(visibility, visText(c.visibility))
-        UIDropDownMenu_SetText(zone, zoneText(c.zone))
+        showVisibility()
+        showZone()
         sound:SetText(labelOf(c.warnSound))
-        UIDropDownMenu_SetText(channel, channelText(c.warnChannel))
-        UIDropDownMenu_SetText(lang, langText(c.callLang))
+        showChannel()
+        showLang()
         showVolume(c.warnVolume or 100)
         showThreshold(c.alarmBelow or 25)
     end
