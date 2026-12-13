@@ -99,6 +99,7 @@ _G.InCombatLockdown = function() return false end
 local clock = 0
 _G.GetTime = function() return clock end
 _G.GetServerTime = function() return 1700000000 end -- ns.Log stamps entries with it (the harness has no os time())
+_G.wipe = _G.wipe or function(t) for k in pairs(t) do t[k] = nil end return t end
 _G.UnitHasEffectivelyTankAura = function() return false end
 _G.UnitGroupRolesAssigned = function() return "NONE" end
 _G.UnitThreatSituation = function() return 1 end
@@ -2182,8 +2183,11 @@ do
     local function purple(c) return c ~= nil and c[1] == TrisThreatDB.safeColor[1] and c[2] == TrisThreatDB.safeColor[2] and c[3] == TrisThreatDB.safeColor[3] end
     local function safe(unit) return ns.safeTints[unit] ~= nil end -- RefreshSafe's decision: this plate is a safe pick shown purple
     local arrowsDiffer = {}
+    -- Lets the aggro memory run out, then the warm-up: afterwards every enemy that qualifies is purple.
     local function settle()
-        ns.RefreshSafe(); clock = clock + 0.31; ns.RefreshSafe()
+        ns.RefreshSafe()
+        clock = clock + ns.SAFE_AGGRO_MEMORY + 0.1; ns.RefreshSafe()
+        clock = clock + ns.SAFE_WARMUP + 0.1; ns.RefreshSafe()
         if TrisThreatDB.arrows and not TrisThreatDB.targetMark and TrisThreatDB.safeMark then
             for _, unit in ipairs({ "nameplate1", "nameplate2" }) do
                 if safe(unit) ~= (ns.safeArrows[unit] ~= nil) then arrowsDiffer[#arrowsDiffer + 1] = unit end
@@ -2192,9 +2196,13 @@ do
     end
     TrisThreatDB.debugLog = true
     ns.Log.Clear("safe")
+    rawget(capsuleFrame, "__script_OnEvent")(capsuleFrame, "PLAYER_REGEN_ENABLED") -- earlier cases left aggro memory behind
     ns.RefreshSafe()
-    check("a new pick has to hold for 0.3 s before it turns purple", not safe("nameplate1") and barColor == nil)
-    clock = clock + 0.31
+    check("a new candidate is not purple at once", not safe("nameplate1") and barColor == nil)
+    clock = clock + ns.SAFE_WARMUP - 0.5
+    ns.RefreshSafe()
+    check("qualifying for less than the warm-up: still not purple", not safe("nameplate1") and barColor == nil)
+    clock = clock + 0.6
     ns.RefreshSafe()
     check("tank targets it, clear lead, your threat low: the safe enemy's bar turns purple (colorBar is off)",
         safe("nameplate1") and purple(barColor) and TrisThreatDB.colorBar == false)
@@ -2217,6 +2225,46 @@ do
     TrisThreatDB.debugLog = false
     playerStatus = 0
     settle()
+    -- Warm-up and aggro memory of the safe pick.
+    do
+        local fire = rawget(capsuleFrame, "__script_OnEvent")
+        local function after(seconds) clock = clock + seconds; ns.RefreshSafe() end
+        lead = 100
+        ns.RefreshSafe()
+        check("not safe any more (lead too small): the purple goes", not safe("nameplate1"))
+        lead = 160
+        ns.RefreshSafe()
+        after(ns.SAFE_WARMUP - 0.5)
+        check("a break resets the warm-up: not purple before it has run again", not safe("nameplate1"))
+        after(0.6)
+        check("qualifying for the whole warm-up again: purple", safe("nameplate1"))
+        playerStatus = 1
+        ns.RefreshSafe()
+        playerStatus = 0
+        after(0.1)
+        check("you got threat on it (status 1): not purple, although it qualifies again", not safe("nameplate1"))
+        after(ns.SAFE_AGGRO_MEMORY - 1)
+        check("aggro memory: still off shortly before it runs out", not safe("nameplate1"))
+        after(2)
+        check("memory over: the warm-up starts, not purple yet", not safe("nameplate1"))
+        after(ns.SAFE_WARMUP + 0.1)
+        check("memory and warm-up over: purple again", safe("nameplate1"))
+        playerStatus = 3
+        ns.RefreshSafe()
+        playerStatus = 0
+        fire(capsuleFrame, "PLAYER_REGEN_ENABLED")
+        ns.RefreshSafe()
+        after(ns.SAFE_WARMUP + 0.1)
+        check("end of combat clears the aggro memory: only the warm-up is left", safe("nameplate1"))
+        playerStatus = 2
+        ns.RefreshSafe()
+        playerStatus = 0
+        fire(capsuleFrame, "NAME_PLATE_UNIT_REMOVED", "nameplate1")
+        ns.RefreshSafe()
+        after(ns.SAFE_WARMUP + 0.1)
+        check("a recycled token starts without the old enemy's memory", safe("nameplate1"))
+        settle()
+    end
     -- Colors: the purple wins over the threat color of "Color the health bar" and never gets lost by a threat update.
     do
         local db = TrisThreatDB
@@ -2706,8 +2754,24 @@ do
         and not ns.IsGroupTank("party1"))
     _G.UnitClass = function() return "Druid", "DRUID", 11 end
     scan()
-    check("lost to a Druid in Bear Form (aura): another tank, teal", rendered.nameplate1.color == ns.COLORS.offtank
+    check("lost to a DAMAGER-role Druid in Bear Form: the assigned role wins, orange, no off-tank",
+        rendered.nameplate1.color == ns.COLORS.warn and not ns.IsGroupTank("party1"))
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "HEALER" or "NONE" end
+    scan()
+    check("lost to a HEALER-role Druid in Bear Form: the assigned role wins, deep dark red, no off-tank",
+        rendered.nameplate1.color == ns.COLORS.healerHolds and not ns.IsGroupTank("party1"))
+    _G.UnitGroupRolesAssigned = function() return "NONE" end
+    scan()
+    check("lost to a Druid in Bear Form with no assigned role (aura): another tank, teal",
+        rendered.nameplate1.color == ns.COLORS.offtank and ns.IsGroupTank("party1"))
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "TANK" or "NONE" end
+    scan()
+    check("TANK-role Druid in Bear Form: tank, teal", rendered.nameplate1.color == ns.COLORS.offtank
         and ns.IsGroupTank("party1"))
+    _G.UnitHasEffectivelyTankAura = function() return false end
+    scan()
+    check("TANK-role member without any aura is still a tank", ns.IsGroupTank("party1"))
+    _G.UnitHasEffectivelyTankAura = function(unit) return unit == "party1" end
     _G.UnitHasEffectivelyTankAura, _G.UnitClass = realAura, realClass
     _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "TANK" or "NONE" end
     scan()
