@@ -48,10 +48,10 @@ for _, variant in ipairs({ "readable", "secret" }) do
         end
     end end end
 end
-check("safe matrix: glow only when A, B and C hold (readable and secret values)", matrixOK, matrixDetail)
+check("safe matrix: safe only when A, B and C hold (readable and secret values)", matrixOK, matrixDetail)
 check("holder target alone is not enough: high own share", not ns.IsSafeTarget({ targeted = true, status = 0, share = 90, leadCategory = 0 }))
-check("status 0 near aggro (lead 140) gets no glow", not ns.IsSafeTarget({ targeted = true, status = 0, lead = 140 }))
-check("not targeted by the holder: no glow even with a huge lead", not ns.IsSafeTarget({ targeted = false, status = nil, lead = 0 }))
+check("status 0 near aggro (lead 140) is not safe", not ns.IsSafeTarget({ targeted = true, status = 0, lead = 140 }))
+check("not targeted by the holder: not safe even with a huge lead", not ns.IsSafeTarget({ targeted = false, status = nil, lead = 0 }))
 check("holder target unreadable (nil): not a veto, the other conditions decide",
     ns.IsSafeTarget({ targeted = nil, status = 0, share = 20, lead = 200 })
     and not ns.IsSafeTarget({ targeted = nil, status = 0, share = 90, lead = 200 })
@@ -59,7 +59,7 @@ check("holder target unreadable (nil): not a veto, the other conditions decide",
     and not ns.IsSafeTarget({ targeted = nil, status = 2, lead = 200 }))
 check("not on the list and holder alone on it: safe", ns.IsSafeTarget({ targeted = true, status = nil, lead = 0 }))
 check("not on the list: a stale share does not matter", ns.IsSafeTarget({ targeted = true, status = nil, share = 99, lead = 300 }))
-check("everything secret: no glow", not ns.IsSafeTarget({ targeted = true, status = 0 })
+check("everything secret: not safe", not ns.IsSafeTarget({ targeted = true, status = 0 })
     and not ns.IsSafeTarget({ targeted = true, status = false, leadCategory = 0 }))
 check("share threshold is 60 %", ns.IsSafeTarget({ targeted = true, status = 0, share = 59.9, lead = 150 })
     and not ns.IsSafeTarget({ targeted = true, status = 0, share = 60, lead = 150 }))
@@ -68,47 +68,49 @@ local picks = ns.PickSafe({
     a = { holder = "party1", leadScore = 200 },
     b = { holder = "party2", leadScore = -1 },
 })
-check("two tanks, two targets: both glow", picks.a and picks.b)
+check("two tanks, two targets: both are picked", picks.a and picks.b)
 picks = ns.PickSafe({
     a = { holder = "party1", leadScore = 160 },
     b = { holder = "party1", leadScore = 300 },
 })
 check("one holder, two candidates: only the larger lead", picks.b and not picks.a)
 check("no candidates: nothing", next(ns.PickSafe({})) == nil)
-check("safeGlow defaults on and normalizes", ns.NormalizeDB({}).safeGlow == true
-    and ns.NormalizeDB({ safeGlow = false }).safeGlow == false)
-
--- Glow settings and profile
-local gd = ns.NormalizeDB({ glowReach = 500, glowStrength = 1, glowFeather = "x" })
-check("glow settings are clamped and defaulted", gd.glowReach == 80 and gd.glowStrength == 10 and gd.glowFeather == 100)
-local wd = ns.NormalizeDB({ glowWidth = -28, glowOffset = -4 })
-check("retired glow width and offset are dropped", wd.glowWidth == nil and wd.glowOffset == nil)
--- Indicators: glow Length/X/Y and the Arrows
+-- Safe enemy: one purple color; the glow and the larger safe nameplate are retired
+local sd = ns.NormalizeDB({})
+check("safe color defaults to blue-violet, safeMark on, safeGlow/scaleUp gone",
+    sd.safeMark == true and sd.safeColor[1] == 0.4 and sd.safeColor[2] == 0.32 and sd.safeColor[3] == 0.82
+    and sd.safeGlow == nil and sd.scaleUp == nil and sd.scaleMax == nil)
+local old = ns.NormalizeDB({ safeGlow = true, safeGlowColor = { 0.18, 0.85, 0.30 }, scaleUp = true, scaleMax = 1.8,
+    glowReach = 50, glowStrength = 20, glowFeather = 30, glowLength = 5, glowX = 3, glowY = 2, glowWidth = -28, glowOffset = -4, glow = true })
+local retired = true
+for _, key in ipairs({ "safeGlow", "safeGlowColor", "scaleUp", "scaleMax", "glowReach", "glowStrength", "glowFeather",
+    "glowLength", "glowX", "glowY", "glowWidth", "glowOffset", "glow" }) do
+    if old[key] ~= nil then retired = false end
+end
+check("old glow and safe-scale keys are retired; the old glow color does not become the safe color",
+    retired and old.safeColor[1] == 0.4 and old.safeColor[3] == 0.82)
+local sc = ns.NormalizeDB({ safeColor = { 0.2, 0.9, 0.1 } })
+local sj = ns.NormalizeDB({ safeColor = { 5, "x", -1 } })
+check("a saved safe color stays; junk clamps or falls back",
+    sc.safeColor[1] == 0.2 and sc.safeColor[2] == 0.9 and sc.safeColor[3] == 0.1
+    and sj.safeColor[1] == 1 and sj.safeColor[2] == 0.32 and sj.safeColor[3] == 0
+    and ns.NormalizeDB({ safeColor = "x" }).safeColor[3] == 0.82)
+-- The Arrows
 local id = ns.NormalizeDB({})
-check("indicator defaults: glow offsets 0, cyan glow, arrows off with a cyan 1.0 / gap 4 / y 0 look",
-    id.glowLength == 0 and id.glowX == 0 and id.glowY == 0 and id.safeGlowColor[1] == 0.2 and id.safeGlowColor[2] == 0.85
-    and id.safeGlowColor[3] == 1 and id.arrows == false and id.arrowColor[1] == 0.2 and id.arrowColor[2] == 0.85
+check("indicator defaults: arrows off with a cyan 1.0 / gap 4 / y 0 look",
+    id.arrows == false and id.arrowColor[1] == 0.2 and id.arrowColor[2] == 0.85
     and id.arrowColor[3] == 1 and id.arrowScale == 1 and id.arrowGap == 4 and id.arrowY == 0)
-local sc = ns.NormalizeDB({ safeGlowColor = { 0.18, 0.85, 0.30 } })
-check("a saved glow color stays (no migration to the new default)", sc.safeGlowColor[1] == 0.18 and sc.safeGlowColor[3] == 0.30)
-local sc = ns.NormalizeDB({ scaleUp = "yes", scaleMax = 9 })
-local sc2 = ns.NormalizeDB({ scaleMax = 0.2 })
-check("Scale defaults off at 1.5, clamps to 1..2 and rejects junk", ns.NormalizeDB({}).scaleUp == false
-    and ns.NormalizeDB({}).scaleMax == 1.5 and sc.scaleUp == false and sc.scaleMax == 2 and sc2.scaleMax == 1)
-local hi = ns.NormalizeDB({ glowLength = 99, glowX = 99.4, glowY = -99, arrowScale = 9, arrowGap = 99, arrowY = -99 })
-local lo = ns.NormalizeDB({ glowLength = -99, glowX = -99, glowY = 99, arrowScale = 0.1, arrowGap = -99, arrowY = 99 })
-check("glow Length, X and Y clamp to -40..40", hi.glowLength == 40 and hi.glowX == 40 and hi.glowY == -40
-    and lo.glowLength == -40 and lo.glowX == -40 and lo.glowY == 40)
+local hi = ns.NormalizeDB({ arrowScale = 9, arrowGap = 99, arrowY = -99 })
+local lo = ns.NormalizeDB({ arrowScale = 0.1, arrowGap = -99, arrowY = 99 })
 check("arrow size clamps to 0.5..2, distance to -10..30, Y to -20..20", hi.arrowScale == 2 and hi.arrowGap == 30
     and hi.arrowY == -20 and lo.arrowScale == 0.5 and lo.arrowGap == -10 and lo.arrowY == 20)
-local junk = ns.NormalizeDB({ glowLength = "x", glowX = {}, arrowScale = 0.74, arrowGap = 3.6, arrows = "yes",
-    arrowColor = { 5, "x", -1 } })
+local junk = ns.NormalizeDB({ arrowScale = 0.74, arrowGap = 3.6, arrows = "yes", arrowColor = { 5, "x", -1 } })
 check("garbage indicator values fall back or round; arrows stays a boolean; colors clamp",
-    junk.glowLength == 0 and junk.glowX == 0 and junk.arrowScale == 0.7 and junk.arrowGap == 4 and junk.arrows == false
+    junk.arrowScale == 0.7 and junk.arrowGap == 4 and junk.arrows == false
     and junk.arrowColor[1] == 1 and junk.arrowColor[2] == 0.85 and junk.arrowColor[3] == 0)
 check("arrows can be switched on and normalizing twice changes nothing", ns.NormalizeDB({ arrows = true }).arrows == true
-    and ns.NormalizeDB(ns.NormalizeDB({ arrowScale = 1.3, glowX = -7 })).arrowScale == 1.3
-    and ns.NormalizeDB(ns.NormalizeDB({ glowX = -7 })).glowX == -7)
+    and ns.NormalizeDB(ns.NormalizeDB({ arrowScale = 1.3 })).arrowScale == 1.3
+    and ns.NormalizeDB(ns.NormalizeDB({ safeColor = { 0.2, 0.9, 0.1 } })).safeColor[2] == 0.9)
 -- My target / Safe enemy groups
 local tg = ns.NormalizeDB({})
 check("group defaults: Safe enemy on, My target off with arrows + scale 1.3 and a gold look",
@@ -125,10 +127,6 @@ check("arrow side shifts default to 0; left clamps to -80..30, right to -30..80"
     and ns.NormalizeDB({ arrowRightX = 999 }).arrowRightX == 80 and ns.NormalizeDB({ targetArrowLeftX = -999 }).targetArrowLeftX == -80 and ns.NormalizeDB({ arrowLeftX = 999 }).arrowLeftX == 30)
 check("the target's arrow look is independent of the safe enemy's", ns.NormalizeDB({ arrowGap = 20 }).targetArrowGap == 4
     and ns.NormalizeDB({ targetArrowGap = 20 }).arrowGap == 4)
-check("glow coverage: full at the bar, none past the reach", ns.GlowCoverage(1, 24, 100) == 1 and ns.GlowCoverage(25, 24, 100) == 0)
-check("glow coverage falls monotonically", ns.GlowCoverage(6, 24, 100) > ns.GlowCoverage(12, 24, 100)
-    and ns.GlowCoverage(12, 24, 100) > ns.GlowCoverage(20, 24, 100))
-check("low feather stays bright, then drops", ns.GlowCoverage(12, 24, 10) == 1 and ns.GlowCoverage(24, 24, 10) < 0.5)
 
 -- Role resolution
 local function api(tank, group, spec)
@@ -153,7 +151,7 @@ check("dps: 0 green 1 orange 2/3 red", key(0, "damage") == "good" and key(1, "da
 check("healer behaves like dps", key(3, "healer") == "bad" and key(0, "healer") == "good")
 check("tank: 3 green 2 orange 1/0 red", key(3, "tank") == "good" and key(2, "tank") == "warn"
     and key(1, "tank") == "bad" and key(0, "tank") == "bad")
-check("tank off-tank is blue below 2", key(0, "tank", true) == "offtank" and key(1, "tank", true) == "offtank"
+check("tank off-tank is teal below 2", key(0, "tank", true) == "offtank" and key(1, "tank", true) == "offtank"
     and key(2, "tank", true) == "warn")
 check("off-tank never colors dps", key(0, "damage", true) == "good")
 
@@ -242,10 +240,12 @@ check("free placement stays inside the preview", cx0 < 0 and cx0 > -210 and cy0 
 local fx = ns.MockFreeOffsets(1000, 60, 2)
 check("free placement on the far right is reachable", fx > 250 and fx <= ns.OFFSET_LIMIT)
 
--- Tank lead: 100 % red, 150 % yellow, 200 % and more green
-check("lead 100 is red", near(ns.LeadColor(100)[1], 0.90) and near(ns.LeadColor(100)[2], 0.15))
-check("lead 150 is yellow", near(ns.LeadColor(150)[1], 0.97))
+-- Tank lead: 100 % yellow (about to lose it), 200 % and more green; "lost" has its own colors (holder's role)
+check("lead 100 is yellow", near(ns.LeadColor(100)[1], 0.97) and near(ns.LeadColor(100)[2], 0.82))
+check("lead 150 is between yellow and green", near(ns.LeadColor(150)[1], (0.97 + 0.18) / 2))
 check("lead 200+ is green", near(ns.LeadColor(200)[2], 0.85) and near(ns.LeadColor(400)[2], 0.85))
+check("a tank that lost it to a healer gets a deep dark red, distinct from orange and red",
+    ns.COLORS.healerHolds[1] < 0.5 and ns.COLORS.healerHolds[1] < ns.COLORS.bad[1] and ns.COLORS.warn[1] == 1)
 
 -- Shield (Forever): tank unless the group role says otherwise; spec comes after it
 local function apiS(tank, group, shield, spec)

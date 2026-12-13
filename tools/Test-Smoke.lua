@@ -55,7 +55,8 @@ function Stub(name)
     })
 end
 
-_G.CreateFrame = function() return Stub() end
+local createdFrames = {}
+_G.CreateFrame = function() local f = Stub(); createdFrames[#createdFrames + 1] = f; return f end
 _G.UIParent = Stub()
 _G.UISpecialFrames = {}
 _G.STANDARD_TEXT_FONT = "font"
@@ -140,7 +141,16 @@ _G.C_NamePlate = { GetNamePlateForUnit = function() return plate end, GetNamePla
 local SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
 _G.issecretvalue = function(value) return value == SECRET end
 
-for _, chunk in ipairs(MODULES) do chunk("TrisThreat", ns) end
+local capsuleFrame -- Capsule.lua's event frame: the first frame with an OnEvent script created by the chunk that defines RefreshSafe
+for _, chunk in ipairs(MODULES) do
+    local first = #createdFrames + 1
+    chunk("TrisThreat", ns)
+    if ns.RefreshSafe and not capsuleFrame then
+        for i = first, #createdFrames do
+            if rawget(createdFrames[i], "__script_OnEvent") then capsuleFrame = createdFrames[i]; break end
+        end
+    end
+end
 TrisThreatDB = ns.NormalizeDB({})
 
 do
@@ -1304,11 +1314,9 @@ do
     for _, undo in ipairs(restore) do undo() end
 end
 
--- Glow geometry, from the anchors the code really sets (y grows downwards here; WoW offsets are y-up).
--- Regions, the glow frame, the strip element and its artwork record SetPoint/SetSize; rectOf() resolves them.
+-- Arrows geometry, from the anchors the code really sets (y grows downwards here; WoW offsets are y-up).
+-- The arrows frame and its regions record SetPoint/SetSize; rectOf() resolves them.
 do
-    local ATLAS = ns.GLOW_ATLAS
-    check("glow atlas layout is exposed for the geometry checks", ATLAS ~= nil)
     local BAR = { l = 0, t = 0, r = 190, b = 20 }
     local rects = {}
     local function track(frame)
@@ -1336,204 +1344,13 @@ do
         if not (l and r and t and b) then error("FAIL frame is not fully anchored") end
         return { l = l, t = t, r = r, b = b }
     end
-    local function hypot(x, y) return math.sqrt(x * x + y * y) end
     local count = 0
     local function q(name, condition, detail) -- quiet check: many geometry assertions, one PASS line at the end
         if not condition then error("FAIL " .. name .. (detail and (" " .. detail) or "")) end
         count = count + 1
     end
-    local function overlap(a, b) return a.l < b.r and b.l < a.r and a.t < b.b and b.t < a.b end
-    local function area(a) return (a.r - a.l) * (a.b - a.t) end
-    local function distance(x, y, a) -- distance from a point to a rectangle (0 on or inside it)
-        return hypot(math.max(a.l - x, 0, x - a.r), math.max(a.t - y, 0, y - a.b))
-    end
-
-    local glow = track(ns.CreateBroadGlow({ 0.2, 0.8, 0.3 }))
-    for _, region in ipairs(glow.regions) do
-        track(region)
-        region.SetTexCoord = function(self, ...) self.uv = { ... } end
-        region.SetVertexColor = function(self, ...) self.tint = { ... } end
-    end
-    bar.GetWidth = function() return BAR.r - BAR.l end
     rects[bar] = BAR
     local parts = { uf = uf, bar = bar }
-
-    -- Checks the three regions of `glow` against the rectangle `inner`, whose top edge they must sit on.
-    local function checkRing(label, reach, inner)
-        local g = rectOf(glow)
-        rects[glow] = g
-        -- the light stays on the plate: exactly the bar's width, `reach` tall, sitting on the inner top edge
-        q(label .. ": glow frame is reach tall, on the inner top edge, exactly as wide as the bar",
-            g.l == inner.l and g.r == inner.r and g.t == inner.t - reach and g.b == inner.t)
-        local sum = 0
-        for _, region in ipairs(glow.regions) do region.rect = rectOf(region) end
-        for i, region in ipairs(glow.regions) do
-            local a = region.rect
-            sum = sum + area(a)
-            q(label .. ": region " .. i .. " has size and lies inside the glow frame",
-                a.l < a.r and a.t < a.b and a.l >= g.l and a.r <= g.r and a.t >= g.t and a.b <= g.b)
-            q(label .. ": region " .. i .. " leaves the bar rectangle free", not overlap(a, inner))
-            for j = i + 1, #glow.regions do
-                q(label .. ": regions " .. i .. " and " .. j .. " do not overlap", not overlap(a, glow.regions[j].rect))
-            end
-        end
-        q(label .. ": the three regions cover the glow frame without a gap", #glow.regions == 3 and sum == area(g))
-        for _, key in ipairs({ "topLeft", "topRight" }) do
-            local a = glow[key].rect
-            q(label .. ": " .. key .. " is a reach-sized square", a.r - a.l == reach and a.b - a.t == reach)
-        end
-        -- UV: the texture's bright side (small tile coordinates) must face the bar, the dark side the outside.
-        local span = ATLAS.tile - 1
-        for _, region in ipairs(glow.regions) do
-            local a, uv = region.rect, region.uv
-            local function tile(corner) -- tile coordinates (0 = bright inner corner, 1 = faded) at a region corner
-                local sx, sy = corner[1] == "l" and 0 or 1, corner[2] == "t" and 0 or 1
-                local u = uv[1] + (uv[2] - uv[1]) * sx
-                local v = uv[3] + (uv[4] - uv[3]) * sy
-                return (u * ATLAS.w - 0.5) % ATLAS.cell - ATLAS.gutter, (v * ATLAS.h - 0.5) % ATLAS.cell - ATLAS.gutter
-            end
-            local corners = {}
-            for _, cx in ipairs({ "l", "r" }) do for _, cy in ipairs({ "t", "b" }) do
-                local tx, ty = tile({ cx, cy })
-                tx, ty = tx / span, ty / span
-                local c = { px = a[cx], py = a[cy], d = hypot(tx, ty), tx = tx, ty = ty }
-                -- the caps lie inside the bar: their bright corner is `reach` in from each end, so measure from that core
-                c.near = distance(c.px, c.py, { l = inner.l + reach, r = inner.r - reach, t = inner.t, b = inner.b })
-                corners[#corners + 1] = c
-                q(label .. ": UV stays inside the feather tile, away from the gutter",
-                    tx > -1e-6 and tx < 1 + 1e-6 and ty > -1e-6 and ty < 1 + 1e-6)
-            end end
-            for _, c1 in ipairs(corners) do for _, c2 in ipairs(corners) do
-                if c1.near < c2.near - 1e-9 then
-                    q(label .. ": brighter texels lie nearer the bar", c1.d < c2.d + 1e-9)
-                elseif math.abs(c1.near - c2.near) < 1e-9 then
-                    q(label .. ": equally distant corners are equally bright", math.abs(c1.d - c2.d) < 1e-6)
-                end
-            end end
-            for _, c in ipairs(corners) do
-                if c.near == 0 then q(label .. ": the texel at the bar edge is the brightest one", c.d < 1e-6) end
-            end
-        end
-    end
-
-    local inner = { l = BAR.l, t = BAR.t, r = BAR.r, b = BAR.b } -- the bar itself: the glow starts at its top edge (GLOW_SINK = 0)
-    for _, reach in ipairs({ 10, 40, 80 }) do
-        TrisThreatDB.glowReach = reach
-        ns.PlaceBroadGlow(glow, parts)
-        checkRing("reach " .. reach, reach, inner)
-    end
-    TrisThreatDB.glowReach = 40
-    ns.PlaceBroadGlow(glow, parts)
-
-    -- The retired width/offset sliders are ignored: a stale saved value must not narrow or lower the glow.
-    TrisThreatDB.glowWidth, TrisThreatDB.glowOffset = -28, -4
-    ns.PlaceBroadGlow(glow, parts)
-    checkRing("stale glowWidth/glowOffset", 40, inner)
-    TrisThreatDB.glowWidth, TrisThreatDB.glowOffset = nil, nil
-
-    -- Length, X and Y move the glow from the bar's width: Length adds to (or takes from) each end, X shifts it right,
-    -- Y shifts it up. The ring geometry (caps, UVs) must hold on the moved rectangle.
-    local function placed(length, x, y, reach)
-        TrisThreatDB.glowLength, TrisThreatDB.glowX, TrisThreatDB.glowY, TrisThreatDB.glowReach = length, x, y, reach
-        ns.PlaceBroadGlow(glow, parts)
-        return rectOf(glow)
-    end
-    local function movedInner(length, x, y)
-        return { l = BAR.l - length + x, t = BAR.t - y, r = BAR.r + length + x, b = BAR.b - y }
-    end
-    local g0 = placed(0, 0, 0, 40)
-    q("Length, X, Y = 0 changes nothing", g0.l == BAR.l and g0.r == BAR.r and g0.t == BAR.t - 40 and g0.b == BAR.t)
-    local g1 = placed(12, 0, 0, 40)
-    q("Length +12 adds 12 px to each end", g1.l == BAR.l - 12 and g1.r == BAR.r + 12 and g1.t == g0.t and g1.b == g0.b)
-    checkRing("length +12", 40, movedInner(12, 0, 0))
-    local g2 = placed(-20, 0, 0, 40)
-    q("Length -20 takes 20 px from each end", g2.l == BAR.l + 20 and g2.r == BAR.r - 20)
-    checkRing("length -20", 40, movedInner(-20, 0, 0))
-    local g3 = placed(0, 9, 0, 40)
-    q("X +9 moves the glow 9 px right, same width", g3.l == BAR.l + 9 and g3.r == BAR.r + 9 and g3.t == g0.t)
-    local g4 = placed(0, -9, 15, 40)
-    q("X -9 moves it left, Y +15 moves it up 15 px", g4.l == BAR.l - 9 and g4.t == g0.t - 15 and g4.b == g0.b - 15)
-    checkRing("x -9 / y +15", 40, movedInner(0, -9, 15))
-    local g5 = placed(0, 0, -15, 40)
-    q("Y -15 moves it down 15 px", g5.t == g0.t + 15 and g5.b == g0.b + 15)
-    checkRing("y -15", 40, movedInner(0, 0, -15))
-    checkRing("length +30, x 40, y -40", 40, (function() placed(30, 40, -40, 40); return movedInner(30, 40, -40) end)())
-    -- The end caps never overlap: a negative Length stops at 2 * reach (190 px bar: reach 80 -> at most 15 px each end).
-    local g6 = placed(-40, 0, 0, 80)
-    q("Length cannot shrink the glow below 2 * reach", g6.r - g6.l == 160 and g6.l == BAR.l + 15 and g6.r == BAR.r - 15)
-    do -- at exactly 2 * reach the straight edge has no width left: the two caps meet and never overlap
-        rects[glow] = g6
-        local capL, capR = rectOf(glow.topLeft), rectOf(glow.topRight)
-        q("clamped glow: the end caps touch without overlapping", capL.r == capR.l and capL.r - capL.l == 80 and capR.r - capR.l == 80)
-    end
-    local g7 = placed(-40, 0, 0, 40)
-    q("a roomy bar lets Length -40 shrink it fully", g7.r - g7.l == 110)
-    BAR.r = 100 -- a 100 px bar: reach 40 fits (cap 50), so Length stops at -10 (80 px = 2 * reach)
-    local g8 = placed(-40, 0, 0, 40)
-    q("narrow bar: the glow stops at 2 * reach", g8.r - g8.l == 80 and g8.l == BAR.l + 10)
-    local g9 = placed(-40, 0, 0, 80) -- reach itself is limited to half the bar (50): the caps meet, no overlap
-    q("narrow bar: reach is limited to half the bar and the caps meet", g9.r - g9.l == 100)
-    BAR.r = 190
-    TrisThreatDB.glowLength, TrisThreatDB.glowX, TrisThreatDB.glowY, TrisThreatDB.glowReach = 0, 0, 0, 40
-    ns.PlaceBroadGlow(glow, parts)
-
-    -- The glow is limited to the bar: a level badge beside the bar does not widen it.
-    local badge = { IsShown = function() return true end, GetWidth = function() return 28 end,
-        GetHeight = function() return 23 end, GetPoint = function() return "TOPLEFT", bar, "TOPRIGHT", 5, 3 end }
-    ns.PlaceBroadGlow(glow, { uf = uf, bar = bar, level = badge })
-    local g = rectOf(glow)
-    q("glow stays on the bar, the level badge does not widen it", g.l == BAR.l and g.r == BAR.r)
-    ns.PlaceBroadGlow(glow, parts)
-
-    -- The anchors follow the bar; a resized bar needs no relayout of the regions.
-    local before = glow.top.pts
-    BAR.r = 260
-    ns.PlaceBroadGlow(glow, parts)
-    check("resized bar: regions were not re-anchored", glow.top.pts == before)
-    inner.r = BAR.r
-    checkRing("resized bar", 40, inner)
-    BAR.r = 190
-    inner.r = BAR.r
-    ns.PlaceBroadGlow(glow, parts)
-
-    -- Feather and Strength
-    local u = glow.topLeft.uv[1]
-    TrisThreatDB.glowFeather, TrisThreatDB.glowStrength = 5, 35
-    ns.PlaceBroadGlow(glow, parts)
-    check("Feather selects a different radial profile", glow.topLeft.uv[1] ~= u)
-    check("Strength controls opacity independently", glow.topLeft.tint[4] == 0.35)
-    check("end cap profile meets the straight edge", glow.topLeft.uv[2] == glow.top.uv[1]
-        and glow.topRight.uv[1] == glow.top.uv[2])
-    checkRing("feather 5", 40, inner)
-    for feather = 5, 100, 5 do
-        TrisThreatDB.glowFeather = feather
-        ns.PlaceBroadGlow(glow, parts)
-        for _, region in ipairs(glow.regions) do
-            local uv = region.uv
-            local col, row = math.floor(uv[1] * ATLAS.w / ATLAS.cell), math.floor(uv[3] * ATLAS.h / ATLAS.cell)
-            q("feather " .. feather .. ": UVs stay in one atlas cell",
-                col == math.floor(uv[2] * ATLAS.w / ATLAS.cell) and row == math.floor(uv[4] * ATLAS.h / ATLAS.cell))
-        end
-    end
-    TrisThreatDB = ns.NormalizeDB({})
-
-    -- Strip mode: the glow wraps the bar and the strip's real artwork (as placed by PlaceElement).
-    for _, side in ipairs({ "top", "bottom" }) do
-        TrisThreatDB.mode, TrisThreatDB.side = "strip", side
-        local el = track(ns.CreateElement())
-        track(el.bg)
-        local spec = ns.Layout("strip", side, ns.Measure(parts), TrisThreatDB)
-        ns.PlaceElement(el, parts, spec)
-        check("strip element is in strip look on " .. side, el.look == "strip")
-        local stripRect = rectOf(el)
-        rects[el] = stripRect
-        local art = rectOf(el.bg)
-        check("strip artwork lies beside the bar on " .. side, art.t < BAR.t or art.b > BAR.b)
-        ns.PlaceBroadGlow(glow, parts, el)
-        -- the glow belongs to the nameplate: a strip (or any threat element) neither lifts nor widens it
-        checkRing("strip " .. side, 40, { l = BAR.l, t = BAR.t, r = BAR.r, b = BAR.b })
-    end
-    TrisThreatDB = ns.NormalizeDB({})
 
     -- Arrows: a chevron left and right of the bar, anchored to the bar only (no threat element involved).
     returns.SetTexCoord = function(self, ...) rawset(self, "__uv", { ... }) end
@@ -1628,11 +1445,10 @@ do
     q("detaching hides the arrows, drops their anchors and parents them to UIParent", arrows.hidden == true
         and next(arrows.pts) == nil and arrows.parent == UIParent)
     TrisThreatDB = ns.NormalizeDB({})
-    bar.GetWidth = nil
-    realPrint("PASS glow geometry: " .. count .. " ring, UV orientation and gutter checks")
+    realPrint("PASS arrows geometry: " .. count .. " anchor and neighbor checks")
 end
 
--- Strip number: shadowed, so it stays readable on the glow's bright inner edge.
+-- Strip number: shadowed, so it stays readable on the bar.
 do
     local el = ns.CreateElement()
     local shadow
@@ -1929,33 +1745,31 @@ do
     end
     local target, safe = groups.target, groups.safe
     local tArrows, tScale = target.leaves[1], target.leaves[2]
-    local glow, arrows, scaleLeaf = safe.leaves[1], safe.leaves[2], safe.leaves[3]
+    local arrows = safe.leaves[1]
     local function caption(h) return rawget(h.caption, "__text") end
     local function shown(f) return rawget(f, "__shown") end
     check("Indicators: groups My target and Safe enemy with their indicators", groups[1] == "target" and groups[2] == "safe"
-        and #target.leaves == 2 and #safe.leaves == 3 and caption(target.header) == "My target" and caption(safe.header) == "Safe enemy"
-        and tArrows.key == "arrows" and tScale.key == "scale" and glow.key == "glow" and arrows.key == "arrows"
-        and scaleLeaf.key == "scale" and caption(glow.header) == "Glow" and caption(arrows.header) == "Arrows"
-        and caption(scaleLeaf.header) == "Scale")
+        and #target.leaves == 2 and #safe.leaves == 1 and caption(target.header) == "My target" and caption(safe.header) == "Safe enemy"
+        and tArrows.key == "arrows" and tScale.key == "scale" and arrows.key == "arrows"
+        and caption(arrows.header) == "Arrows" and caption(tScale.header) == "Scale")
+    check("Safe enemy has a fixed color row (the safe color) instead of a Glow or Scale indicator", safe.row ~= nil
+        and safe.row.rowHeight == 28 and target.row == nil)
     local sec = secOf("threatBar")
     local base = sec.height
-    check("everything starts collapsed", ns.OpenIndicator() == nil and shown(glow.header) == false and shown(tArrows.header) == false
-        and shown(glow.sub) == false and rawget(safe.header.arrow, "__text") == "+")
+    check("everything starts collapsed", ns.OpenIndicator() == nil and shown(arrows.header) == false and shown(tArrows.header) == false
+        and shown(safe.row) == false and shown(arrows.sub) == false and rawget(safe.header.arrow, "__text") == "+")
     press(safe.header)
-    check("opening Safe enemy lists its three indicators, none open, the section grows by three rows", ns.OpenIndicator() == "safe"
-        and shown(glow.header) == true and shown(scaleLeaf.header) == true and shown(tArrows.header) == false
-        and shown(glow.sub) == false and sec.height == base + 3 * 26 and sec.shown == sec.height
+    check("opening Safe enemy shows the color row and its Arrows indicator, none open, the section grows by both",
+        ns.OpenIndicator() == "safe" and shown(safe.row) == true and shown(arrows.header) == true and shown(tArrows.header) == false
+        and shown(arrows.sub) == false and sec.height == base + 26 + safe.row.rowHeight and sec.shown == sec.height
         and rawget(safe.header.arrow, "__text") == "-")
-    press(glow.header)
-    check("opening Glow shows its settings and grows by their height", ns.OpenIndicator() == "safe/glow" and shown(glow.sub) == true
-        and sec.height == base + 3 * 26 + glow.subHeight and rawget(glow.header.arrow, "__text") == "-")
     press(arrows.header)
-    check("opening Arrows closes Glow's settings (one at a time)", ns.OpenIndicator() == "safe/arrows" and shown(glow.sub) == false
-        and shown(arrows.sub) == true and sec.height == base + 3 * 26 + arrows.subHeight
-        and rawget(glow.header.arrow, "__text") == "+")
+    check("opening Arrows shows its settings and grows by their height", ns.OpenIndicator() == "safe/arrows"
+        and shown(arrows.sub) == true and sec.height == base + 26 + safe.row.rowHeight + arrows.subHeight
+        and rawget(arrows.header.arrow, "__text") == "-")
     press(target.header)
     check("opening My target closes Safe enemy and lists its two indicators", ns.OpenIndicator() == "target"
-        and shown(glow.header) == false and shown(arrows.sub) == false and shown(tArrows.header) == true
+        and shown(arrows.header) == false and shown(safe.row) == false and shown(arrows.sub) == false and shown(tArrows.header) == true
         and shown(tScale.header) == true and sec.height == base + 2 * 26)
     press(tScale.header)
     check("the target's Scale shows its size setting", ns.OpenIndicator() == "target/scale" and shown(tScale.sub) == true
@@ -1968,15 +1782,8 @@ do
     press(safe.header)
 
     -- Header checkboxes write the keys (they work while collapsed).
-    click(glow.header.check, false)
-    check("Glow checkbox writes safeGlow", TrisThreatDB.safeGlow == false)
-    click(glow.header.check, true)
-    check("Glow checkbox on again", TrisThreatDB.safeGlow == true)
     click(arrows.header.check, true)
     check("Safe enemy > Arrows checkbox writes arrows", TrisThreatDB.arrows == true)
-    click(scaleLeaf.header.check, true)
-    check("Safe enemy > Scale checkbox writes scaleUp", TrisThreatDB.scaleUp == true)
-    click(scaleLeaf.header.check, false)
     click(safe.header.check, false)
     check("Safe enemy master switch writes safeMark", TrisThreatDB.safeMark == false)
     click(safe.header.check, true)
@@ -1991,9 +1798,6 @@ do
     click(tScale.header.check, true)
     check("target switches on again", TrisThreatDB.targetArrows == true and TrisThreatDB.targetScaleUp == true)
 
-    drag("Safe size", 1.6)
-    check("Safe enemy > Scale > Safe size slider writes scaleMax", math.abs(TrisThreatDB.scaleMax - 1.6) < 1e-9)
-    TrisThreatDB.scaleMax = 1.5
     drag("Target size", 1.7)
     check("My target > Scale > Target size slider writes targetScale", math.abs(TrisThreatDB.targetScale - 1.7) < 1e-9)
     TrisThreatDB.targetScale = 1.3
@@ -2015,15 +1819,7 @@ do
         if not (before or ""):find("^target") then press(target.header) end -- close it again
         if (before or ""):find("^safe") then press(safe.header) end
     end
-    -- Sliders write their keys (Glow: Length, X, Y; Arrows: size, distance, Y offset; the target has its own set).
-    drag("Length", 12)
-    drag("X", -7)
-    drag("Y", 9)
-    check("Glow Length / X / Y sliders write glowLength / glowX / glowY", TrisThreatDB.glowLength == 12
-        and TrisThreatDB.glowX == -7 and TrisThreatDB.glowY == 9)
-    drag("Reach", 50)
-    drag("Strength", 60)
-    check("Glow Reach and Strength still write their keys", TrisThreatDB.glowReach == 50 and TrisThreatDB.glowStrength == 60)
+    -- Sliders write their keys (Arrows: size, distance, Y offset; the target has its own set).
     drag("Arrow size", 1.5)
     drag("Distance", 12)
     drag("Y offset", -3)
@@ -2061,8 +1857,6 @@ do
         check("dragging any arrow slider across its range moves no other slider's value" .. (bad and (" (" .. bad .. ")") or ""), ok)
     end
     -- Every slider shows its stored value after a refresh, and the saved values survive normalizing.
-    TrisThreatDB.glowLength, TrisThreatDB.glowReach, TrisThreatDB.glowStrength = 0, 40, 90
-    TrisThreatDB.glowX, TrisThreatDB.glowY = 0, 0
     TrisThreatDB.arrowScale, TrisThreatDB.arrowGap, TrisThreatDB.arrowY = 1, 4, 0
     TrisThreatDB.arrowLeftX, TrisThreatDB.arrowRightX = 0, 0
     TrisThreatDB.targetArrowLeftX, TrisThreatDB.targetArrowRightX = 0, 0
@@ -2098,48 +1892,63 @@ do
         and TrisThreatDB.arrowColor[1] == 0.2)
     picked.cancelFunc({ r = 1, g = 0.82, b = 0 })
     check("cancelling restores the target's color", TrisThreatDB.targetArrowColor[2] == 0.82)
-    press(colorButton("Glow color"))
+    press(colorButton("Safe color"))
+    check("Safe color opens the picker on the current safe color (blue-violet)", picked.r == 0.4 and picked.g == 0.32 and picked.b == 0.82)
     picked.swatchFunc()
-    check("picking a glow color stores safeGlowColor, not the arrow color", TrisThreatDB.safeGlowColor[1] == 0.1
-        and TrisThreatDB.arrowColor[1] == 0.2)
-    picked.cancelFunc({ 0.2, 0.85, 1 })
+    check("picking a safe color stores safeColor, not the arrow color", TrisThreatDB.safeColor[1] == 0.1
+        and TrisThreatDB.safeColor[3] == 0.3 and TrisThreatDB.arrowColor[1] == 0.2)
+    picked.cancelFunc({ 0.4, 0.32, 0.82 })
+    check("cancelling restores the safe color", TrisThreatDB.safeColor[1] == 0.4 and TrisThreatDB.safeColor[3] == 0.82)
     _G.ColorPickerFrame = realPicker
 
-    -- The preview in the options window shows the arrows exactly while Arrows is on (and the glow while Glow is on).
-    TrisThreatDB.arrows, TrisThreatDB.safeGlow = true, true
+    -- The preview in the options window shows the arrows exactly while Arrows is on, and the safe color on the mock bar
+    -- while the Safe enemy switch is on (not while My target is open).
+    TrisThreatDB.arrows = true
     ns.RefreshMock()
     local m = ns.mock
-    check("preview creates the glow and the arrows on the mock plate", m.safeGlow ~= nil and m.safeArrows ~= nil
-        and m.safeArrows.trisThreatArrows == true)
-    for _, f in ipairs({ m.safeGlow, m.safeArrows }) do
-        f.Show = function(self) self.vis = true end
-        f.Hide = function(self) self.vis = false end
-    end
+    local barSet
+    m.bar.SetStatusBarColor = function(_, r, g, b) barSet = { r, g, b } end
+    check("preview creates the arrows on the mock plate", m.safeArrows ~= nil and m.safeArrows.trisThreatArrows == true)
+    m.safeArrows.Show = function(self) self.vis = true end
+    m.safeArrows.Hide = function(self) self.vis = false end
     for _, region in ipairs({ m.safeArrows.left, m.safeArrows.right }) do
         region.SetVertexColor = function(self, r, g, b, a) self.tint = { r, g, b, a } end
     end
+    if ns.OpenGroup() == "safe" then press(safe.header) end -- close it
+    barSet = nil
     ns.RefreshMock()
-    check("preview shows both indicators while both are on", m.safeGlow.vis == true and m.safeArrows.vis == true)
+    check("Safe enemy not open: the mock bar keeps the threat color, not purple", barSet == nil or barSet[1] ~= 0.4)
+    if ns.OpenGroup() ~= "safe" then press(safe.header) end -- open Safe enemy (closes another open group)
+    barSet = nil
+    ns.RefreshMock()
+    check("preview shows the arrows while Arrows is on, and the mock bar in the safe color", m.safeArrows.vis == true
+        and barSet[1] == 0.4 and barSet[2] == 0.32 and barSet[3] == 0.82)
+    TrisThreatDB.safeColor = { 0.1, 0.8, 0.2 }
+    ns.RefreshMock()
+    check("a changed safe color shows on the mock bar at once", barSet[1] == 0.1 and barSet[2] == 0.8 and barSet[3] == 0.2)
+    TrisThreatDB.safeColor = { 0.4, 0.32, 0.82 }
     TrisThreatDB.arrows = false
     ns.RefreshMock()
-    check("Arrows off: the preview hides the arrows, the glow stays", m.safeArrows.vis == false and m.safeGlow.vis == true)
-    TrisThreatDB.arrows, TrisThreatDB.safeGlow = true, false
+    check("Arrows off: the preview hides the arrows", m.safeArrows.vis == false)
+    TrisThreatDB.arrows, TrisThreatDB.safeMark = true, false
     ns.RefreshMock()
-    check("Glow off: the preview hides the glow, the arrows stay", m.safeGlow.vis == false and m.safeArrows.vis == true)
+    check("Safe enemy off: the mock bar is not painted purple", barSet[1] ~= 0.4)
+    TrisThreatDB.safeMark = true
     check("the safe enemy's preview arrows are cyan", m.safeArrows.left.tint[1] == 0.2 and m.safeArrows.left.tint[3] == 1)
-    TrisThreatDB.safeGlow = true
     press(target.header)
-    check("opening My target previews the target's gold arrows and no glow", m.safeGlow.vis == false and m.safeArrows.vis == true
-        and m.safeArrows.left.tint[1] == 1 and m.safeArrows.left.tint[3] == 0)
+    barSet = nil
+    ns.RefreshMock()
+    check("opening My target previews the target's gold arrows and no purple bar", m.safeArrows.vis == true
+        and m.safeArrows.left.tint[1] == 1 and m.safeArrows.left.tint[3] == 0 and (barSet == nil or barSet[1] ~= 0.4))
     TrisThreatDB.targetArrows = false
     ns.RefreshMock()
-    check("My target > Arrows off: the preview shows nothing", m.safeGlow.vis == false and m.safeArrows.vis == false)
+    check("My target > Arrows off: the preview shows no arrows", m.safeArrows.vis == false)
     TrisThreatDB.targetArrows = true
     press(target.header)
     ns.RefreshMock()
-    check("closing the group goes back to the safe enemy's preview", m.safeGlow.vis == true and m.safeArrows.vis == true
-        and m.safeArrows.left.tint[1] == 0.2)
-    TrisThreatDB.arrows, TrisThreatDB.safeGlow = false, true
+    check("closing the group goes back to the safe arrows, but the bar is purple only while Safe enemy is open",
+        m.safeArrows.vis == true and m.safeArrows.left.tint[1] == 0.2 and (barSet == nil or barSet[1] ~= 0.4))
+    TrisThreatDB.arrows = false
     ns.RefreshMock()
 end
 
@@ -2264,14 +2073,13 @@ check("dropping inside the bar's left end makes the segment", TrisThreatDB.mode 
 dragTo(600, 130)
 check("dropping elsewhere places freely, far to the right", TrisThreatDB.mode == "floating" and TrisThreatDB.offsetX > 150)
 TrisThreatDB.mode, TrisThreatDB.side, TrisThreatDB.offsetX, TrisThreatDB.offsetY = "badge", "right", 0, 0
-ns.FlashGlow()
-check("flashing the glow runs and restores the preview", true)
-local safeTestCalled, testSafeGlow = false, ns.TestSafeGlow
-ns.TestSafeGlow = function(...) safeTestCalled = true; return testSafeGlow(...) end
-ns.FlashGlow("safe")
-ns.TestSafeGlow = testSafeGlow
-local safeGlow = ns.safeGlows.nameplate1
-check("safe-glow test button tests the target and cleans up", safeTestCalled and safeGlow == nil)
+ns.FlashSafe(true)
+check("flashing the preview runs and restores it", true)
+local safeTestCalled, testSafe = false, ns.TestSafe
+ns.TestSafe = function(...) safeTestCalled = true; return testSafe(...) end
+ns.FlashSafe()
+ns.TestSafe = testSafe
+check("safe test button tests the target and cleans up", safeTestCalled and ns.safeTints.nameplate1 == nil)
 
 -- room bookkeeping: switching back to floating leaves nothing applied
 TrisThreatDB.mode = "badge"; TrisThreatDB.side = "left"
@@ -2298,7 +2106,7 @@ ns.UpdateUnit("nameplate1")
 check("tank strip updates with the lead", true)
 TrisThreatDB.role = "auto"
 
--- Safe target: a TANK party member holds the mob, the player is not on its list -> green halo; off when it is.
+-- Safe target: a TANK party member holds the mob, the player is not on its list -> purple health bar; off when it is.
 do
     local real = { IsInGroup = _G.IsInGroup, GetNum = _G.GetNumSubgroupMembers, Roles = _G.UnitGroupRolesAssigned,
         IsUnit = _G.UnitIsUnit, Exists = _G.UnitExists, Threat = _G.UnitThreatSituation,
@@ -2311,7 +2119,9 @@ do
     local tankTarget = { party1 = "nameplate1" }
     local isUnitNil, platesByUnit = false, { nameplate1 = plate }
     local realGetPlate = C_NamePlate.GetNamePlateForUnit
+    local currentTarget = nil -- the plate of your own target: none, so the safe pick is not exempt from the purple
     C_NamePlate.GetNamePlateForUnit = function(token)
+        if token == "target" then return currentTarget end
         local holder = token:match("^(.+)target$")
         if holder then return platesByUnit[tankTarget[holder]] end
         return realGetPlate(token)
@@ -2332,24 +2142,41 @@ do
     _G.UnitDetailedThreatSituation = function() return false, 0, share, share, 1000 end
     local playerStatus = 0
     _G.UnitThreatSituation = function(unit) if unit == "player" then return playerStatus end return 3 end
-    TrisThreatDB.role, TrisThreatDB.safeGlow, TrisThreatDB.enabled = "damage", true, true
-    TrisThreatDB.arrows = true -- the Arrows indicator rides along: it must make exactly the glow's decisions
+    TrisThreatDB.role, TrisThreatDB.safeMark, TrisThreatDB.enabled = "damage", true, true
+    TrisThreatDB.arrows = true -- the Arrows indicator rides along: it must make exactly the tint's decisions
+    -- What the health bar's texture was last painted with (nil: Blizzard's own color, put back by its UpdateHealthColor).
+    local barColor
+    local barTexture = Stub()
+    barTexture.SetVertexColor = function(_, r, g, b) barColor = { r, g, b } end
+    local realBarTexture, realUpdateHealthColor = rawget(bar, "GetStatusBarTexture"), _G.CompactUnitFrame_UpdateHealthColor
+    bar.GetStatusBarTexture = function() return barTexture end
+    _G.CompactUnitFrame_UpdateHealthColor = function() barColor = nil end
+    local function purple(c) return c ~= nil and c[1] == TrisThreatDB.safeColor[1] and c[2] == TrisThreatDB.safeColor[2] and c[3] == TrisThreatDB.safeColor[3] end
+    local function safe(unit) return ns.safeTints[unit] ~= nil end -- RefreshSafe's decision: this plate is a safe pick shown purple
     local arrowsDiffer = {}
     local function settle()
         ns.RefreshSafe(); clock = clock + 0.31; ns.RefreshSafe()
-        if TrisThreatDB.safeGlow and TrisThreatDB.arrows and not TrisThreatDB.targetMark and TrisThreatDB.safeMark then
+        if TrisThreatDB.arrows and not TrisThreatDB.targetMark and TrisThreatDB.safeMark then
             for _, unit in ipairs({ "nameplate1", "nameplate2" }) do
-                if (ns.safeGlows[unit] ~= nil) ~= (ns.safeArrows[unit] ~= nil) then arrowsDiffer[#arrowsDiffer + 1] = unit end
+                if safe(unit) ~= (ns.safeArrows[unit] ~= nil) then arrowsDiffer[#arrowsDiffer + 1] = unit end
             end
         end
     end
+    check("no glow code is left: no glow frames, registries, helpers or test entry",
+        ns.CreateBroadGlow == nil and ns.PlaceBroadGlow == nil and ns.ShowBroadGlow == nil and ns.GetSafeGlowColor == nil
+        and ns.GLOW_COLOR == nil and ns.GLOW_ATLAS == nil and ns.GlowCoverage == nil and ns.safeGlows == nil
+        and ns.TestSafeGlow == nil and ns.FlashGlow == nil)
     TrisThreatDB.debugLog = true
-    ns.Log.Clear("glow")
     ns.Log.Clear("safe")
+    ns.RefreshSafe()
+    check("a new pick has to hold for 0.3 s before it turns purple", not safe("nameplate1") and barColor == nil)
+    clock = clock + 0.31
+    ns.RefreshSafe()
+    check("tank targets it, clear lead, your threat low: the safe enemy's bar turns purple (colorBar is off)",
+        safe("nameplate1") and purple(barColor) and TrisThreatDB.colorBar == false)
     settle()
-    check("tank targets it, clear lead, your threat low: safe glow on", ns.safeGlows.nameplate1 ~= nil)
     check("the same pick shows the arrows too, with their own frame", ns.safeArrows.nameplate1 ~= nil
-        and ns.safeArrows.nameplate1 ~= ns.safeGlows.nameplate1 and ns.safeArrows.nameplate1.trisThreatArrows == true)
+        and ns.safeArrows.nameplate1.trisThreatArrows == true)
     local decisions = ns.Log.Lines("safe")
     check("automatic log: one context line and one decision line per plate",
         #decisions == 2 and decisions[1]:find("ctx role=damage", 1, true) and decisions[2]:find("nameplate1 status 0, holder party1", 1, true)
@@ -2357,43 +2184,69 @@ do
     settle()
     settle()
     check("automatic log: unchanged decisions write nothing more", #ns.Log.Lines("safe") == 2, #ns.Log.Lines("safe"))
-    local glowLog = ns.Log.Lines("glow")
-    check("log option on: the glow-on change is logged once with its holder",
-        #glowLog == 1 and glowLog[1]:find("nameplate1 on, holder party1", 1, true) ~= nil, glowLog[1])
     playerStatus = 2
     ns.RefreshSafe()
-    check("you pulled it: safe glow off", ns.safeGlows.nameplate1 == nil)
-    check("you pulled it: the arrows go away with the glow", ns.safeArrows.nameplate1 == nil)
-    glowLog = ns.Log.Lines("glow")
-    check("the glow-off change is logged", #glowLog == 2 and glowLog[2]:find("nameplate1 off", 1, true) ~= nil, glowLog[2])
+    check("you pulled it: the purple goes, the bar gets Blizzard's own color back", not safe("nameplate1") and barColor == nil)
+    check("you pulled it: the arrows go away with the purple", ns.safeArrows.nameplate1 == nil)
     check("automatic log: a changed decision (you pulled it) is written once",
         #ns.Log.Lines("safe") == 3 and ns.Log.Lines("safe")[3]:find("status 2", 1, true) ~= nil, #ns.Log.Lines("safe"))
     TrisThreatDB.debugLog = false
     playerStatus = 0
     settle()
-    -- Scale indicator: same pick, the plate's UnitFrame grows and goes back.
+    -- Colors: the purple wins over the threat color of "Color the health bar" and never gets lost by a threat update.
+    do
+        local db = TrisThreatDB
+        db.colorBar = true
+        playerStatus = 2
+        ns.UpdateUnit("nameplate1")
+        ns.RefreshSafe() -- the purple goes (an update alone keeps it until RefreshSafe has decided)
+        local threatColor = barColor
+        check("Color the health bar on, not safe: the threat color tints the bar", threatColor ~= nil and not purple(threatColor))
+        playerStatus = 0
+        ns.UpdateUnit("nameplate1")
+        settle()
+        check("safe again: the purple replaces the threat color", safe("nameplate1") and purple(barColor))
+        ns.UpdateUnit("nameplate1")
+        ns.RefreshAll()
+        check("threat updates (UpdateUnit, RefreshAll) keep the purple", safe("nameplate1") and purple(barColor))
+        db.safeColor = { 0.2, 0.9, 0.3 }
+        ns.RefreshAll()
+        check("a changed safe color shows at once", purple(barColor) and barColor[1] == 0.2)
+        db.safeColor = { 0.4, 0.32, 0.82 }
+        ns.RefreshAll()
+        playerStatus = 2
+        ns.UpdateUnit("nameplate1")
+        ns.RefreshSafe()
+        check("pulled again with Color the health bar on: back to the threat color, no purple left",
+            not safe("nameplate1") and barColor ~= nil and not purple(barColor) and barColor[1] == threatColor[1] and barColor[2] == threatColor[2])
+        db.colorBar = false
+        ns.UpdateUnit("nameplate1")
+        check("Color the health bar off again: Blizzard's own color", barColor == nil)
+        playerStatus = 0
+        settle()
+    end
+    -- The safe pick never changes the plate's size (the Scale indicator is for the target only).
     local appliedScale, realSetScale = 1, rawget(uf, "SetScale")
     uf.SetScale = function(_, value) appliedScale = value end
     uf.GetScale = function() return appliedScale end
-    check("Scale off (default): the safe plate keeps its size", appliedScale == 1)
-    TrisThreatDB.scaleUp, TrisThreatDB.scaleMax = true, 1.5
     settle()
-    check("Scale on: the safe plate's UnitFrame grows to the chosen size", appliedScale == 1.5)
-    TrisThreatDB.scaleMax = 1.2
-    settle()
-    check("Scale follows a changed size", appliedScale == 1.2)
-    playerStatus = 2
-    ns.RefreshSafe()
-    check("you pulled it: the plate goes back to its old size", appliedScale == 1)
-    playerStatus = 0
-    settle()
-    check("safe again: it grows again", appliedScale == 1.2)
-    ns.ResetPlateScale("nameplate1")
-    check("ResetPlateScale (plate removed) restores it", appliedScale == 1)
-    TrisThreatDB.scaleUp = false
-    settle()
-    check("Scale unchecked: nothing grows", appliedScale == 1)
-    -- Scaling pins the plate-filling UnitFrame (SetAllPoints(plate)) to the plate's center with the plate's size, so the
+    check("the safe pick leaves the plate's size alone", safe("nameplate1") and appliedScale == 1)
+    -- Plate recycled: the plate's removal takes the purple (and the token's memory of it) away; nothing is left for the next enemy.
+    do
+        ns.UpdateUnit("nameplate1")
+        check("before the removal: purple on the plate", safe("nameplate1") and purple(barColor))
+        rawget(capsuleFrame, "__script_OnEvent")(capsuleFrame, "NAME_PLATE_UNIT_REMOVED", "nameplate1")
+        check("plate removed: no purple state and the bar is back to Blizzard's color", not safe("nameplate1") and barColor == nil)
+        settle()
+        check("the same token is safe again when its next enemy qualifies, and only then", safe("nameplate1") and purple(barColor))
+        local plates = C_NamePlate.GetNamePlates
+        C_NamePlate.GetNamePlates = function() return {} end
+        ns.RefreshSafe()
+        check("plate gone from the list: purple state dropped", not safe("nameplate1"))
+        C_NamePlate.GetNamePlates = plates
+        settle()
+    end
+    -- Scaling the target's plate pins the plate-filling UnitFrame (SetAllPoints(plate)) to the plate's center with the plate's size, so the
     -- whole frame grows evenly (a frame stretched between the plate's corners would only get taller), and gives the
     -- anchors back afterwards.
     do
@@ -2408,36 +2261,36 @@ do
         uf.SetPoint = function(_, point, rel) pts[#pts + 1] = { point, rel } end
         uf.SetAllPoints = function(_, rel) all = rel end
         uf.SetSize = function(_, w, h) sized = { w, h } end
-        TrisThreatDB.scaleUp, TrisThreatDB.scaleMax = true, 1.5
+        TrisThreatDB.targetMark, currentTarget = true, plate
         settle()
-        check("Scale pins the UnitFrame to the plate's center with the plate's size", #pts == 1 and pts[1][1] == "CENTER"
-            and pts[1][2] == plate and sized and sized[1] == 140 and sized[2] == 22 and appliedScale == 1.5)
+        check("Scale pins the target's UnitFrame to the plate's center with the plate's size", #pts == 1 and pts[1][1] == "CENTER"
+            and pts[1][2] == plate and sized and sized[1] == 140 and sized[2] == 22 and appliedScale == 1.3)
         ns.ResetPlateScale("nameplate1")
         check("ResetPlateScale gives SetAllPoints(plate) back", all == plate and #pts == 0 and appliedScale == 1)
         plate.GetSize = realGetSize
         for _, k in ipairs(ufKeys) do uf[k] = saved[k] end
-        TrisThreatDB.scaleUp = false
+        TrisThreatDB.targetMark, currentTarget = false, nil
         settle()
+        check("My target off: its size is gone", appliedScale == 1)
     end
     -- My target group: its own arrows and size on the selected plate (the stub's "target" is this plate), any role.
     local db = TrisThreatDB
     check("My target off (default): no target marks", ns.targetArrows.nameplate1 == nil and appliedScale == 1)
-    db.targetMark = true
+    db.targetMark, currentTarget = true, plate
     settle()
-    check("My target on: its arrows (not the safe ones) and 1.3 size on the target plate, the safe glow stays",
+    check("My target on (it is also the safe pick): its arrows (not the safe ones) and 1.3 size on the target plate",
         ns.targetArrows.nameplate1 ~= nil and ns.targetArrows.nameplate1.trisThreatArrows == true
-        and ns.safeArrows.nameplate1 == nil and appliedScale == 1.3 and ns.safeGlows.nameplate1 ~= nil)
+        and ns.safeArrows.nameplate1 == nil and appliedScale == 1.3)
+    check("the safe pick that is also your target gets the normal threat colors, no purple", not safe("nameplate1")
+        and not purple(barColor))
     local tf = ns.targetArrows.nameplate1
     tf.left.SetVertexColor = function(self, r, g, b, a) self.tint = { r, g, b, a } end
     settle()
     check("the target's arrows take the target look (gold)", tf.left.tint[2] == 0.82)
-    db.scaleUp, db.scaleMax = true, 1.5
-    settle()
-    check("target and safe pick on one plate: the larger size wins", appliedScale == 1.5)
     db.targetScale = 1.8
     settle()
-    check("a larger target size wins", appliedScale == 1.8)
-    db.targetScale, db.scaleUp = 1.3, false
+    check("the target's size follows its setting", appliedScale == 1.8)
+    db.targetScale = 1.3
     db.targetArrows = false
     settle()
     check("target arrows off: the safe arrows are back, the target size stays", ns.targetArrows.nameplate1 == nil
@@ -2445,56 +2298,56 @@ do
     db.targetArrows = true
     db.role = "tank"
     settle()
-    check("tanks get the target marks too, but no safe ones", ns.targetArrows.nameplate1 ~= nil and ns.safeGlows.nameplate1 == nil
-        and appliedScale == 1.3)
+    check("tanks get the target marks too, but no safe ones", ns.targetArrows.nameplate1 ~= nil and not safe("nameplate1")
+        and ns.safeArrows.nameplate1 == nil and appliedScale == 1.3)
     db.role = "damage"
     db.safeMark = false
     settle()
-    check("Safe enemy group off: no glow, the target marks stay", ns.safeGlows.nameplate1 == nil and ns.targetArrows.nameplate1 ~= nil)
+    check("Safe enemy group off: no purple, the target marks stay", not safe("nameplate1") and ns.targetArrows.nameplate1 ~= nil)
     db.safeMark = true
-    local realTargetPlate = C_NamePlate.GetNamePlateForUnit
-    C_NamePlate.GetNamePlateForUnit = function(token)
-        if token == "target" then return nil end
-        return realTargetPlate(token)
-    end
+    currentTarget = nil
     settle()
     check("no target: the marks go and the plate gets its size back", ns.targetArrows.nameplate1 == nil and appliedScale == 1)
-    C_NamePlate.GetNamePlateForUnit = realTargetPlate
+    check("no target: the safe pick turns purple again", safe("nameplate1") and purple(barColor))
+    currentTarget = plate
+    settle()
+    check("targeting the safe enemy takes the purple off, the threat colors rule", not safe("nameplate1") and not purple(barColor))
+    currentTarget = nil
     db.targetMark = false
     settle()
     check("My target off again: arrows and size gone", ns.targetArrows.nameplate1 == nil and appliedScale == 1)
     uf.SetScale, uf.GetScale = realSetScale, nil
     tankTarget.party1 = "nameplate9"
     settle()
-    check("tank targets another enemy: no glow (C)", ns.safeGlows.nameplate1 == nil)
+    check("tank targets another enemy: not safe (C)", not safe("nameplate1"))
     tankTarget.party1 = SECRET
     settle()
-    check("tank target unreadable and no plate answer: not a veto, the glow stays (live log 2026-11-29)",
-        ns.safeGlows.nameplate1 ~= nil)
+    check("tank target unreadable and no plate answer: not a veto, still safe (live log 2026-11-29)",
+        safe("nameplate1"))
     platesByUnit.nameplate9 = Stub() -- a different, real plate for the lookup
     isUnitNil = true -- in combat UnitIsUnit(holder.."target", plateUnit) came back nil: the nameplate lookup decides
     tankTarget.party1 = "nameplate1"
     settle()
-    check("UnitIsUnit nil, holder's target wears this plate: glow", ns.safeGlows.nameplate1 ~= nil)
+    check("UnitIsUnit nil, holder's target wears this plate: safe", safe("nameplate1"))
     tankTarget.party1 = "nameplate9"
     settle()
-    check("UnitIsUnit nil, holder's target wears another plate: no glow", ns.safeGlows.nameplate1 == nil)
+    check("UnitIsUnit nil, holder's target wears another plate: not safe", not safe("nameplate1"))
     isUnitNil = false
     tankTarget.party1 = "nameplate1"
     lead, leadSit, share = SECRET, 0, 85
     settle()
-    check("status 0 but your raw share 85 %: no glow (B)", ns.safeGlows.nameplate1 == nil)
+    check("status 0 but your raw share 85 %: not safe (B)", not safe("nameplate1"))
     share = SECRET
     settle()
-    check("share secret, lead category 0: status and category decide, glow on", ns.safeGlows.nameplate1 ~= nil)
+    check("share secret, lead category 0: status and category decide, safe", safe("nameplate1"))
     leadSit = SECRET
     settle()
-    check("lead number and category secret: no glow (A unknown)", ns.safeGlows.nameplate1 == nil)
+    check("lead number and category secret: not safe (A unknown)", not safe("nameplate1"))
     lead, leadSit = 140, nil
     settle()
-    check("status 0 with lead 140 (near aggro): no glow", ns.safeGlows.nameplate1 == nil)
+    check("status 0 with lead 140 (near aggro): not safe", not safe("nameplate1"))
     lead, share = 160, 20
-    -- Two tanks, each on its own enemy: both glow.
+    -- Two tanks, each on its own enemy: both are safe.
     local plate2 = Stub()
     plate2.UnitFrame, plate2.namePlateUnitToken = uf, "nameplate2"
     platesByUnit.nameplate2 = plate2
@@ -2507,42 +2360,44 @@ do
     end
     tankTarget.party2 = "nameplate2"
     settle()
-    check("two tanks on two enemies: both glow", ns.safeGlows.nameplate1 ~= nil and ns.safeGlows.nameplate2 ~= nil)
+    check("two tanks on two enemies: both safe", safe("nameplate1") and safe("nameplate2"))
     tankTarget.party2 = "nameplate1"
     settle()
-    check("second tank looks elsewhere: only the first tank's enemy glows",
-        ns.safeGlows.nameplate1 ~= nil and ns.safeGlows.nameplate2 == nil)
+    check("second tank looks elsewhere: only the first tank's enemy is safe",
+        safe("nameplate1") and not safe("nameplate2"))
     C_NamePlate.GetNamePlates = real.Plates
     _G.GetNumSubgroupMembers = function() return 1 end
     _G.UnitThreatSituation = function(unit) if unit == "player" then return playerStatus end return 3 end
     ns.RefreshSafe()
-    check("plate gone: its glow is removed", ns.safeGlows.nameplate2 == nil)
+    check("plate gone: its purple state is removed", not safe("nameplate2"))
     check("plate gone: its arrows are removed", ns.safeArrows.nameplate2 == nil)
-    -- Settings Test button: glows on the target whatever its threat, then goes away.
+    -- Settings Test button: purple on the target whatever its threat (and although it is the target), then it goes away.
     playerStatus = 2
     ns.RefreshSafe()
+    currentTarget = plate
     local realAfter, later = C_Timer.After, nil
     C_Timer.After = function(_, fn) later = fn end
-    ns.TestSafeGlow()
-    check("test button glows on an unsafe target immediately", ns.safeGlows.nameplate1 ~= nil and later ~= nil)
+    ns.TestSafe()
+    check("test button turns an unsafe target purple immediately", safe("nameplate1") and purple(barColor) and later ~= nil)
     later()
     C_Timer.After = realAfter
-    check("test button glow ends with the timer", ns.safeGlows.nameplate1 == nil)
+    check("test button purple ends with the timer: the target shows its threat colors again", not safe("nameplate1") and not purple(barColor))
+    currentTarget = nil
     playerStatus = 0
     TrisThreatDB.role = "tank"
     ns.RefreshSafe()
-    check("tanks get no safe glow", ns.safeGlows.nameplate1 == nil)
+    check("tanks get no safe purple", not safe("nameplate1"))
     check("tanks get no arrows either", ns.safeArrows.nameplate1 == nil)
-    TrisThreatDB.role, TrisThreatDB.safeGlow = "damage", false
+    TrisThreatDB.role = "damage"
     settle()
-    check("option off: no safe glow", ns.safeGlows.nameplate1 == nil)
-    check("Glow off, Arrows on: the arrows still follow the safe pick", ns.safeArrows.nameplate1 ~= nil)
-    TrisThreatDB.arrows = false
-    ns.RefreshSafe()
-    check("both indicators off: nothing shown", ns.safeGlows.nameplate1 == nil and ns.safeArrows.nameplate1 == nil)
-    TrisThreatDB.safeGlow = true
+    check("Safe enemy on, Arrows on: purple and arrows follow the safe pick", safe("nameplate1") and ns.safeArrows.nameplate1 ~= nil)
+    TrisThreatDB.safeMark = false
     settle()
-    check("Glow on, Arrows off: only the glow", ns.safeGlows.nameplate1 ~= nil and ns.safeArrows.nameplate1 == nil)
+    check("Safe enemy off: no purple (the bar is back to Blizzard's color), no arrows", not safe("nameplate1") and barColor == nil
+        and ns.safeArrows.nameplate1 == nil)
+    TrisThreatDB.safeMark, TrisThreatDB.arrows = true, false
+    settle()
+    check("Arrows off: only the purple", safe("nameplate1") and purple(barColor) and ns.safeArrows.nameplate1 == nil)
     -- A plate's element lets go of its arrows when it is released; the next pick reuses the pooled frame.
     TrisThreatDB.arrows = true
     ns.UpdateUnit("nameplate1")
@@ -2558,11 +2413,11 @@ do
     playerStatus = before
     settle()
     check("the next safe pick reuses the pooled arrows", ns.safeArrows.nameplate1 == arrowFrame)
-    check("arrows and glow made the same decision at every settle (secret values included)", #arrowsDiffer == 0,
+    check("arrows and purple made the same decision at every settle (secret values included)", #arrowsDiffer == 0,
         table.concat(arrowsDiffer, ","))
     TrisThreatDB.arrows = false
     settle()
-    check("Arrows switched off fades them out", ns.safeArrows.nameplate1 == nil and ns.safeGlows.nameplate1 ~= nil)
+    check("Arrows switched off fades them out, the purple stays", ns.safeArrows.nameplate1 == nil and safe("nameplate1"))
     TrisThreatDB.arrows = true
     -- Secret GUIDs (Forever instances) and a failing threat API must never raise an error.
     local realGUID, stubThreat = _G.UnitGUID, _G.UnitThreatSituation
@@ -2575,7 +2430,7 @@ do
     check("readable GUID: the manual tank is found", ns.GetSafeTankUnit() == "party1")
     TrisThreatDB.safeTankGUID, _G.UnitGUID = nil, realGUID
     _G.UnitThreatSituation = function() error("threat API failed") end
-    check("threat API error: safe glow refresh does not error", pcall(ns.RefreshSafe))
+    check("threat API error: safe refresh does not error", pcall(ns.RefreshSafe))
     check("threat API error: nameplate update does not error", pcall(ns.UpdateUnit, "nameplate1"))
     _G.UnitThreatSituation = stubThreat
     _G.IsInGroup, _G.GetNumSubgroupMembers, _G.UnitGroupRolesAssigned = real.IsInGroup, real.GetNum, real.Roles
@@ -2586,6 +2441,7 @@ do
     TrisThreatDB.role, TrisThreatDB.arrows = "auto", false
     ns.RefreshSafe()
     check("indicator tests leave no arrows behind", ns.safeArrows.nameplate1 == nil)
+    bar.GetStatusBarTexture, _G.CompactUnitFrame_UpdateHealthColor = realBarTexture, realUpdateHealthColor
 end
 
 -- /tt safe: the report goes to the "safe" log stream, not to TrisThreatDB.safeReport.
@@ -2646,7 +2502,7 @@ do
     TrisThreatDB = ns.NormalizeDB({})
     TrisThreatDB.role, TrisThreatDB.threatScale = "tank", "relative"
     TrisThreatDB.mode, TrisThreatDB.stripText = "strip", false
-    TrisThreatDB.safeGlow, TrisThreatDB.colorBar, TrisThreatDB.debugLog = false, false, false
+    TrisThreatDB.safeMark, TrisThreatDB.colorBar, TrisThreatDB.debugLog = false, false, false
 
     local plate1, frame1 = plate, uf
     local bar2, frame2, plate2 = Stub(), Stub(), Stub()
@@ -2808,10 +2664,32 @@ do
         if unit == "player" then return status[mob] end
         if unit == "party1" then return 3 end
     end
+    local realRoles = _G.UnitGroupRolesAssigned
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "HEALER" or "NONE" end
+    scan()
+    check("a healer holding the enemy is no off-tank: no teal", rendered.nameplate1.color ~= ns.COLORS.offtank)
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "TANK" or "NONE" end
     scan()
     check("status 2 ownership cannot normalize off-tank row", rendered.nameplate1.color == ns.COLORS.offtank
         and rendered.nameplate1.low == 0 and rendered.nameplate1.high == 100
         and rendered.nameplate1.value ~= 100)
+    -- Lost it (status 0): who has it decides the color.
+    status.nameplate1 = 0
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "HEALER" or "NONE" end
+    scan()
+    check("lost to a healer: deep dark red", rendered.nameplate1.color == ns.COLORS.healerHolds)
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "DAMAGER" or "NONE" end
+    scan()
+    check("lost to a damage dealer: orange", rendered.nameplate1.color == ns.COLORS.warn)
+    _G.UnitGroupRolesAssigned = function(unit) return unit == "party1" and "TANK" or "NONE" end
+    scan()
+    check("lost to another tank: still teal", rendered.nameplate1.color == ns.COLORS.offtank)
+    _G.UnitThreatSituation = function(unit, mob)
+        if unit == "player" then return status[mob] end
+    end
+    scan()
+    check("lost, nobody else readable holds it: red", rendered.nameplate1.color == ns.COLORS.bad)
+    _G.UnitGroupRolesAssigned = realRoles
 
     ns.PaintElement = realPaint
     TrisThreatDB = originalDB
@@ -2910,6 +2788,47 @@ do
     TrisThreatDB.manaGoSaved = { Sound_SFXVolume = "0.5" }
     ns.RestoreManaGoVolume()
     check("ManaGo next login restores originals left by a crash", cvars.Sound_SFXVolume == "0.5" and TrisThreatDB.manaGoSaved == nil)
+
+    -- another addon changes the channel while ManaGo has it lowered: that value is theirs and stays
+    timers = {}
+    cvars.Sound_SFXVolume = "0.5"
+    ns.PlayManaGoSound("alarm")
+    cvars.Sound_SFXVolume = "0.35"
+    timers[#timers]()
+    check("ManaGo keeps a value that someone else set while it was lowered", cvars.Sound_SFXVolume == "0.35"
+        and TrisThreatDB.manaGoSaved == nil and TrisThreatDB.manaGoApplied == nil)
+
+    -- drift: 30 plays never leave the channel lower than it started
+    cvars.Sound_SFXVolume = "0.5"
+    for _ = 1, 30 do ns.PlayManaGoSound("alarm"); ns.RestoreManaGoVolume() end
+    check("ManaGo 30 plays leave the volume exactly as it was", cvars.Sound_SFXVolume == "0.5")
+
+    -- a channel that is already tiny is left alone, and nothing is lowered below the floor
+    cvars.Sound_SFXVolume = "0.01"
+    sets = {}
+    ns.PlayManaGoSound("alarm")
+    check("ManaGo leaves a channel below 2 % alone", #sets == 0 and TrisThreatDB.manaGoSaved == nil)
+    cvars.Sound_SFXVolume = "0.04"
+    cfg.warnVolume = 5
+    ns.PlayManaGoSound("alarm")
+    check("ManaGo never lowers a normal volume below the floor", math.abs(tonumber(cvars.Sound_SFXVolume) - 0.01) < 1e-9)
+    ns.RestoreManaGoVolume()
+    check("ManaGo restores the floored channel", cvars.Sound_SFXVolume == "0.04")
+    cfg.warnVolume = 0
+    ns.PlayManaGoSound("alarm")
+    check("ManaGo volume 0 % stays silent on purpose", tonumber(cvars.Sound_SFXVolume) == 0)
+    ns.RestoreManaGoVolume()
+    check("ManaGo restores after a 0 % sound", cvars.Sound_SFXVolume == "0.04")
+    cfg.warnVolume = 40
+
+    -- the open options dialog: its sliders echo CVar changes, so nothing is lowered while it is open
+    _G.SettingsPanel = { IsShown = function() return true end }
+    cvars.Sound_SFXVolume = "0.5"
+    sets = {}
+    ns.PlayManaGoSound("alarm")
+    check("ManaGo does not lower anything while the options dialog is open", #sets == 0 and cvars.Sound_SFXVolume == "0.5"
+        and TrisThreatDB.manaGoSaved == nil)
+    _G.SettingsPanel = nil
 
     local n = ns.NormalizeManaGo({ warnChannel = "Bogus", warnVolume = 250 })
     check("ManaGo normalization clamps channel and volume", n.warnChannel == "Master" and n.warnVolume == 100

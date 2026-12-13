@@ -6,24 +6,29 @@
 
 - Arrow settings (both groups) gain **Left arrow** and **Right arrow** sliders to move each arrow sideways by hand (slider left = arrow left) when another addon's level badge or icon still covers it.
 - **My target**: your current target gets arrows left and right of its health bar and a larger nameplate (default 1.3, 1.0 to 2.0), for every role, tanks included. It has its own arrow look (default gold, dark outline) and is off by default; switch it on in the Threat Bar section under **Indicators > My target**.
-- **Safe enemy** (the enemy a group tank holds with a clear lead while your threat is low; not for tanks) can be marked by a glow, by arrows with their own look (default cyan) and by a larger nameplate (default 1.5, 1.0 to 2.0). The nameplate returns to its normal size when the enemy is no longer safe or the plate goes away. If the safe enemy is also your target, the larger size wins and the target's arrows are shown.
-- Glow setting **Softness**: low values keep the glow bright almost to a hard edge, high values fade it over the whole reach (the glow was always at the softest setting).
+- **Safe enemy** (the enemy a group tank holds with a clear lead while your threat is low; not for tanks) is now one thing: a single purple health bar (default blue-violet, no gradient), with a **Safe color** picker in the Safe enemy group. It can also get arrows with their own look (default cyan). As soon as the safe enemy is your target, its bar shows the normal threat colors again instead of the purple. The bar returns to normal when the enemy is no longer safe or the plate goes away.
 - `/trist` opens the settings (`/tt` still works where the game does not claim it: in chat it whispers your target). The other commands are `/trist log`, `/trist safe`, `/trist dump` and `/trist probe`.
-- Glow settings Length (adds up to 40 px to each end, or removes up to 40 px, never less than the two end caps), X and Y (move the glow up to 40 px in any direction).
 
 ### Changed
 
 - The arrows move outward past anything else beside the health bar (elite icon, level badge, threat element, raid marker, other addons' icons), keeping the Distance setting from the outermost one.
 - The ManaGo pull warning text now reads "<healer> OOM" (up to three class-colored names, "HEALER OOM" when no name is readable) and pulses: it swells slightly and brightens about twice a second while it is shown, so it catches the eye.
 - The ManaGo warning sound menu stays open after you pick a sound, so you can try several; a click elsewhere closes it.
-- The group "Safe glow" in the Threat Bar section is now **Indicators**, built from nested accordions: two groups, **My target** and **Safe enemy**, each a header bar (+/-) with its own on/off switch. A group lists its indicators the same way (Glow, Arrows, Scale), each with a switch in its header and its settings below when opened. One group is open at a time, and one indicator per group. The settings window's preview shows the open group's marks. The old "Safe target glow" checkbox is the Glow switch; Color, Reach and Strength moved into Glow's settings.
-- The glow stays on the nameplate's health bar: exactly the bar's width, starting at its top edge so it never shows through the bar's empty track, and it no longer follows the threat element.
-- New default glow color: cyan, which stays visible on green health bars. A glow color you chose before stays as it is.
+- The group "Safe glow" in the Threat Bar section is now **Indicators**, built from nested accordions: two groups, **My target** and **Safe enemy**, each a header bar (+/-) with its own on/off switch. A group lists its indicators the same way, each with a switch in its header and its settings below when opened (My target: Arrows, Scale; Safe enemy: the Safe color and Arrows). One group is open at a time, and one indicator per group. The settings window's preview shows the open group's marks, the safe color on its mock health bar included. The old "Safe target glow" checkbox is the Safe enemy switch.
 - Shorter, clearer tooltips; contradictory texts fixed.
-- The glow now only marks the enemy that is safe to attack (and the Arrows follow the same rule). The extra glow that lit every enemy you are on the threat list of, stronger the lower your threat, is gone. The threat element still grows on enemies worth attacking or picking up.
+- The purple bar only marks the enemy that is safe to attack (and the Arrows follow the same rule). The extra glow that lit every enemy you are on the threat list of, stronger the lower your threat, is gone. The threat element still grows on enemies worth attacking or picking up.
 - Threat list appearance: much wider ranges (bars 10-80, padding 0-20; the window itself can be dragged up to 800 x 800). The Frame Width and Frame Height sliders are gone, the drag handle in the corner does that. The list text now has its own settings in the Threat list section of the settings window: **Font** (the game's fonts plus every LibSharedMedia font), **Outline** (None, Outline, Thick Outline) and **Text size** in points (8-40) instead of a percentage. A new **Scale** slider (50-200 %) resizes the whole list. The dialog has a **Test mode** checkbox, so the demo rows can be switched off there. Your old text percentage is reset to 14 points. Padding 0 now really closes the gap between the bars (the bars used to keep a 2 px margin inside their row, so the default look is slightly tighter).
 - Threat list: with Visibility "Always" the window no longer disappears when there is nothing to show (no target, no threat list). It keeps the last values, so you can still move it.
 - Threat list: "Show in" says "Group only" like the Threat Bar's "Show". **Reset position** moved from the Appearance dialog to the Threat list section of the settings window and moves only the list back to its default place.
+
+### Removed
+
+- The safe enemy's glow and its settings (Glow color, Strength, Reach, Length, X, Y, Softness) and the larger nameplate for the safe enemy (the Scale switch and the Safe size slider). The glow color you chose before is not carried over to the purple. Your target can still get a larger nameplate.
+
+### Fixed
+
+- Tank colors tell the states apart: green while you hold the enemy with a big lead, yellow as the lead shrinks, and once you lost it orange when a damage dealer has it, deep dark red when a healer has it and teal (was blue) when another tank (or a pet) has it. Before, any group member holding the enemy turned it blue, and a shrinking lead went to red.
+- The settings preview shows the safe enemy's purple bar only while the Safe enemy group is open.
 
 ## 0.4.1
 

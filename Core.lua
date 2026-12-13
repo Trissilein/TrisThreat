@@ -21,24 +21,15 @@ ns.defaults = {
     stripText = true,    -- strip mode shows the number at its right end
     threatScale = "absolute",
     colorBar = false,    -- also tint the nameplate health bar
-    glowReach = 40,      -- glow size outwards from the bar, in px (10..80)
-    glowStrength = 90,   -- glow brightness at the bar, percent (10..100)
-    glowFeather = 100,   -- softness: 100 = fades over the whole reach, low = bright almost to a hard edge (5..100)
-    glowLength = 0,      -- extra px added to (or removed from) each end of the glow (-40..40)
-    glowX = 0,           -- glow offset to the right, in px (-40..40)
-    glowY = 0,           -- glow offset upwards, in px (-40..40)
-    safeGlow = true,     -- Glow indicator: halo on each tank's target while your threat is low (non-tanks only)
-    safeGlowColor = { 0.2, 0.85, 1.0 }, -- cyan: stays visible on green health bars
-    safeMark = true,     -- "Safe enemy" group switch: Glow, Arrows and Scale below only act while it is on
-    arrows = false,      -- Arrows indicator of the safe enemy: two arrows beside the bar, same condition as the glow
-    arrowColor = { 0.2, 0.85, 1.0 }, -- cyan like the glow, so they differ from the target's arrows
+    safeColor = { 0.4, 0.32, 0.82 }, -- blue-violet: the health bar tint of the safe enemy (its one color)
+    safeMark = true,     -- "Safe enemy" group switch: the purple health bar and the Arrows only act while it is on (non-tanks only)
+    arrows = false,      -- Arrows indicator of the safe enemy: two arrows beside the bar, same condition as the tint
+    arrowColor = { 0.2, 0.85, 1.0 }, -- cyan, so they differ from the target's arrows
     arrowScale = 1,      -- 0.5..2 in steps of 0.1 (base 20 px)
     arrowGap = 4,        -- px between the bar's edge and the arrow (-10..30)
     arrowY = 0,          -- arrow offset upwards, in px (-20..20)
     arrowLeftX = 0,      -- px the left arrow moves sideways (negative = left), for badges the auto-detection misses (-80..30)
     arrowRightX = 0,     -- px the right arrow moves sideways (positive = right) (-30..80)
-    scaleUp = false,     -- Scale indicator: the safe enemy's nameplate grows, same condition as the glow
-    scaleMax = 1.5,      -- nameplate scale of the safe enemy (1..2 in steps of 0.1)
     targetMark = false,  -- "My target" group switch: your current target gets arrows and/or a larger nameplate (any role)
     targetArrows = true, -- arrows beside the target's bar (own look, same ranges as the safe enemy's arrows)
     targetArrowColor = { 1, 0.82, 0 },
@@ -53,7 +44,7 @@ ns.defaults = {
     showInGroup = true,
     showSolo = true,
     hideTrivial = true,
-    debugLog = false,    -- diagnostic log (safe-glow decisions, /trist safe, /trist dump) in the TrisLogs file; off by default, /trist log toggles
+    debugLog = false,    -- diagnostic log (safe-enemy decisions, /trist safe, /trist dump) in the TrisLogs file; off by default, /trist log toggles
     minimap = { hide = false },
 }
 
@@ -88,17 +79,20 @@ function ns.NormalizeDB(db)
     db.mode = DISPLAY_MODES[db.mode] and db.mode or d.mode
     db.side = SIDES[db.side] and db.side or d.side
     db.threatScale = db.threatScale == "relative" and "relative" or d.threatScale
-    for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeGlow", "safeMark", "arrows", "scaleUp", "targetMark", "targetArrows", "targetScaleUp", "colorBar", "hideTrivial", "debugLog" }) do
+    for _, key in ipairs({ "makeRoom", "colorText", "colorBackground", "stripText", "safeMark", "arrows", "targetMark", "targetArrows", "targetScaleUp", "colorBar", "hideTrivial", "debugLog" }) do
         if db[key] == nil then db[key] = d[key] end
         db[key] = db[key] == true
     end
-    db.glow = nil -- retired: aggro glow is not part of the indicator
+    -- retired: the aggro glow, the safe glow (now a purple bar tint) and the safe enemy's larger nameplate
+    db.glow, db.safeGlow, db.safeGlowColor, db.scaleUp, db.scaleMax = nil, nil, nil, nil, nil
+    db.glowReach, db.glowStrength, db.glowFeather, db.glowLength, db.glowX, db.glowY = nil, nil, nil, nil, nil, nil
+    db.glowWidth, db.glowOffset = nil, nil
     db.safeTankGUID = type(db.safeTankGUID) == "string" and db.safeTankGUID or nil
-    local safeColor = type(db.safeGlowColor) == "table" and db.safeGlowColor or d.safeGlowColor
-    db.safeGlowColor = {
-        clamp(safeColor[1], 0, 1, d.safeGlowColor[1]),
-        clamp(safeColor[2], 0, 1, d.safeGlowColor[2]),
-        clamp(safeColor[3], 0, 1, d.safeGlowColor[3]),
+    local safeColor = type(db.safeColor) == "table" and db.safeColor or d.safeColor
+    db.safeColor = {
+        clamp(safeColor[1], 0, 1, d.safeColor[1]),
+        clamp(safeColor[2], 0, 1, d.safeColor[2]),
+        clamp(safeColor[3], 0, 1, d.safeColor[3]),
     }
     for _, p in ipairs({ "arrow", "targetArrow" }) do -- the safe enemy's arrows and the target's arrows
         local color = type(db[p .. "Color"]) == "table" and db[p .. "Color"] or d[p .. "Color"]
@@ -110,15 +104,7 @@ function ns.NormalizeDB(db)
         db[p .. "LeftX"] = math.floor(clamp(db[p .. "LeftX"], -80, 30, d[p .. "LeftX"]) + 0.5)
         db[p .. "RightX"] = math.floor(clamp(db[p .. "RightX"], -30, 80, d[p .. "RightX"]) + 0.5)
     end
-    db.scaleMax = math.floor(clamp(db.scaleMax, 1, 2, d.scaleMax) * 10 + 0.5) / 10
     db.targetScale = math.floor(clamp(db.targetScale, 1, 2, d.targetScale) * 10 + 0.5) / 10
-    db.glowReach = math.floor(clamp(db.glowReach, 10, 80, d.glowReach) + 0.5)
-    db.glowLength = math.floor(clamp(db.glowLength, -40, 40, d.glowLength) + 0.5)
-    db.glowX = math.floor(clamp(db.glowX, -40, 40, d.glowX) + 0.5)
-    db.glowY = math.floor(clamp(db.glowY, -40, 40, d.glowY) + 0.5)
-    db.glowWidth, db.glowOffset = nil, nil -- retired sliders: a stale value narrowed/lowered the glow off the name
-    db.glowStrength = math.floor(clamp(db.glowStrength, 10, 100, d.glowStrength) + 0.5)
-    db.glowFeather = math.floor(clamp(db.glowFeather, 5, 100, d.glowFeather) + 0.5)
     local legacyOnlyInstances = db.onlyInstances == true
     if db.showInGroup == nil then db.showInGroup = d.showInGroup else db.showInGroup = db.showInGroup == true end
     if db.showSolo == nil then db.showSolo = not legacyOnlyInstances else db.showSolo = db.showSolo == true end
@@ -286,7 +272,8 @@ ns.COLORS = {
     good = { 0.2, 0.85, 0.3 },
     warn = { 1, 0.6, 0.1 },
     bad = { 0.9, 0.15, 0.15 },
-    offtank = { 0.25, 0.55, 1 },
+    offtank = { 0.15, 0.78, 0.80 }, -- teal: another tank (or a pet) holds it; kept apart from the safe enemy's blue-violet
+    healerHolds = { 0.42, 0, 0.05 }, -- a tank that lost the enemy to a healer: deep dark red (a damage dealer: warn, orange)
     unknown = { 0.6, 0.6, 0.6 },
 }
 
@@ -318,9 +305,11 @@ function ns.GradientColor(percent, tank)
     return stops[#stops][2]
 end
 
--- A tank's lead over the next player: 100 % red (about to lose it), 200 % or more green.
+-- A tank's lead over the next player: 100 % yellow (about to lose it), 200 % or more green. Lost it: see UpdateUnit.
 function ns.LeadColor(lead)
-    return ns.GradientColor((tonumber(lead) or 100) - 100, true)
+    local t = math.max(0, math.min(1, ((tonumber(lead) or 100) - 100) / 100))
+    local yellow, green = ns.GRADIENT_STOPS[2][2], ns.GRADIENT_STOPS[1][2]
+    return { yellow[1] + (green[1] - yellow[1]) * t, yellow[2] + (green[2] - yellow[2]) * t, yellow[3] + (green[3] - yellow[3]) * t }
 end
 
 -- Color for a readable percentage; a co-tank or pet holding the mob wins (tank only).
@@ -343,16 +332,6 @@ function ns.StatusColorKey(status, role, offTank)
     if status >= 2 then return "bad" end
     if status == 1 then return "warn" end
     return "good"
-end
-
--- Glow profile: how much of the glow covers a point k layers out (k = 1..n); 1 at the bar, 0 past the last layer.
--- feather (5..100 %): the fade starts at (100 - feather) % of the reach and takes the rest; 100 = fades throughout.
-function ns.GlowCoverage(k, n, feather)
-    if k > n then return 0 end
-    local f = math.max(0.05, math.min(1, (tonumber(feather) or 100) / 100))
-    local t = (k - 1) / n
-    local s = math.max(0, math.min(1, (t - (1 - f)) / f))
-    return (1 - s) ^ 1.6
 end
 
 -- Status 0 only means "on the list, below the holder" - that includes just short of pulling it.
@@ -389,7 +368,7 @@ function ns.IsSafeTarget(info)
 end
 
 -- candidates = { unit = { holder = token, leadScore = number } }, each already safe (ns.IsSafeTarget).
--- Every holder may mark one enemy (several tanks: several glows); a tie for one holder goes to the larger lead.
+-- Every holder may mark one enemy (several tanks: several marks); a tie for one holder goes to the larger lead.
 function ns.PickSafe(candidates)
     local best = {} -- holder -> unit
     for unit, candidate in pairs(candidates) do

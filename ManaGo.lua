@@ -121,23 +121,48 @@ local function readVolume(name)
     if ok and tonumber(value) then return value end
 end
 
+-- Volume CVars are floats: equal within round-trip precision.
+local function same(a, b)
+    a, b = tonumber(a), tonumber(b)
+    return a ~= nil and b ~= nil and math.abs(a - b) <= math.abs(b) * 1e-5 + 1e-9
+end
+
+-- Live report 2026-12-12 (WoWraVox TTSDuck): game sounds drifted to 0 because several addons lowered the same CVars and
+-- each kept the other's lowered value as its "original". So: only restore a channel that still holds the value THIS
+-- addon wrote (manaGoApplied); if someone else (the user, another addon) moved it meanwhile, it is theirs and stays.
+-- Channels below MIN_ORIGINAL are not touched, nothing goes below FLOOR, and the open options dialog (whose sliders
+-- write rounded values back while the CVars move) is never ducked.
+local MIN_ORIGINAL, FLOOR = 0.02, 0.01
+
+local function optionsOpen()
+    local panel = _G.SettingsPanel
+    if type(panel) ~= "table" or not panel.IsShown then return false end
+    local ok, shown = pcall(panel.IsShown, panel)
+    return ok and shown == true
+end
+
 function ns.RestoreManaGoVolume(retry)
     volumeToken = volumeToken + 1
     local saved = type(TrisThreatDB) == "table" and TrisThreatDB.manaGoSaved
     if type(saved) ~= "table" then return end
+    local applied = type(TrisThreatDB.manaGoApplied) == "table" and TrisThreatDB.manaGoApplied or {}
+    TrisThreatDB.manaGoApplied = applied
     local outstanding = false
     for name, value in pairs(saved) do
-        pcall(SetCVar, name, value)
-        local expected, current = tonumber(value), tonumber(readVolume(name))
-        -- WoW stores volume CVars as floats: accept the round-trip precision.
-        if expected and current and math.abs(current - expected) <= math.abs(expected) * 1e-6 + 1e-9 then
-            saved[name] = nil
+        local now = readVolume(name)
+        if applied[name] ~= nil and now ~= nil and not same(now, applied[name]) and not same(now, value) then
+            saved[name], applied[name] = nil, nil -- moved by someone else while lowered: keep their value
         else
-            outstanding = true
+            pcall(SetCVar, name, value)
+            if same(readVolume(name), value) then
+                saved[name], applied[name] = nil, nil
+            else
+                outstanding = true
+            end
         end
     end
     if not outstanding then
-        TrisThreatDB.manaGoSaved = nil
+        TrisThreatDB.manaGoSaved, TrisThreatDB.manaGoApplied = nil, nil
     elseif not retry and C_Timer and C_Timer.After then
         local mine = volumeToken
         C_Timer.After(0.5, function() if mine == volumeToken then ns.RestoreManaGoVolume(true) end end)
@@ -146,13 +171,20 @@ end
 
 -- Lowers the channel CVar to `fraction` of its original. Returns true when a CVar was changed.
 local function lowerChannel(cvar, fraction)
-    if type(SetCVar) ~= "function" or type(TrisThreatDB) ~= "table" then return false end
+    if type(SetCVar) ~= "function" or type(TrisThreatDB) ~= "table" or optionsOpen() then return false end
     local saved = type(TrisThreatDB.manaGoSaved) == "table" and TrisThreatDB.manaGoSaved or {}
     if saved[cvar] == nil then saved[cvar] = readVolume(cvar) end -- keep an original left by an interrupted restore
     local original = tonumber(saved[cvar])
-    if not original then return false end
-    TrisThreatDB.manaGoSaved = saved
-    pcall(SetCVar, cvar, original * fraction)
+    if not original or original < MIN_ORIGINAL then
+        saved[cvar] = nil -- nothing audible to lower (and nothing to restore)
+        return false
+    end
+    local applied = type(TrisThreatDB.manaGoApplied) == "table" and TrisThreatDB.manaGoApplied or {}
+    -- warn volume 0 % means "silent" on purpose (restored after the sound); anything else stays at or above FLOOR
+    local lowered = fraction <= 0 and 0 or math.min(original, math.max(original * fraction, FLOOR))
+    TrisThreatDB.manaGoSaved, TrisThreatDB.manaGoApplied = saved, applied
+    applied[cvar] = tostring(lowered)
+    pcall(SetCVar, cvar, lowered)
     return true
 end
 

@@ -36,27 +36,20 @@ L["Strip below"] = "Streifen unten"
 L["Auto adjust elements"] = "Elemente automatisch anpassen"
 L["Color the health bar"] = "Lebensleiste einfärben"
 L["Number on the strip"] = "Zahl am Streifen"
-L["Reach"] = "Ausbreitung"
-L["Strength"] = "Stärke"
-L["Softness"] = "Weichheit"
 L["Test"] = "Testen"
 L["Indicators"] = "Indikatoren"
-L["Glow"] = "Leuchten"
 L["Arrows"] = "Pfeile"
 L["Scale"] = "Größe"
-L["Safe size"] = "Größe (sicher)"
 L["Makes the nameplate larger."] = "Macht die Nameplate größer."
 L["Target size"] = "Größe (Ziel)"
 L["How large your target's nameplate gets (1.0 is normal)."] = "Wie groß die Nameplate deines Ziels wird (1,0 ist normal)."
 L["My target"] = "Mein Ziel"
 L["Safe enemy"] = "Sicherer Gegner"
-L["How large the safe enemy's nameplate gets (1.0 is normal)."] = "Wie groß die Nameplate des sicheren Gegners wird (1,0 ist normal)."
-L["Glow color"] = "Leuchtfarbe"
+L["Safe color"] = "Farbe (sicher)"
 L["Arrow color"] = "Pfeilfarbe"
 L["Arrow size"] = "Pfeilgröße"
 L["Distance"] = "Abstand"
 L["Y offset"] = "Y-Versatz"
-L["Length"] = "Länge"
 L["Scales the arrows from half to double size."] = "Skaliert die Pfeile von halber bis doppelter Größe."
 L["Tank mode"] = "Tank-Modus"
 L["DPS mode"] = "DPS-Modus"
@@ -73,6 +66,8 @@ L["shield, mostly Holy talents"] = "Schild, überwiegend Heilig-Talente"
 L["Threat Bar"] = "Threat-Balken"
 L["Show threat bar"] = "Threat-Balken anzeigen"
 L["Look"] = "Aussehen"
+L["Display"] = "Anzeige"
+L["Behavior"] = "Verhalten"
 L["Show"] = "Anzeigen"
 L["Solo only"] = "Nur solo"
 L["Group only"] = "Nur in Gruppe"
@@ -194,7 +189,6 @@ L["Tints the filled part of the health bar. Blizzard nameplates only."] =
     "Färbt den gefüllten Teil der Lebensleiste. Nur Blizzard-Plaketten."
 L["Shows the threat number at the strip's right end. Strip mode only."] =
     "Zeigt die Threat-Zahl am rechten Ende des Streifens. Nur im Streifen-Modus."
-L["Color of the glow."] = "Farbe des Leuchtens."
 L["Color of the arrows."] = "Farbe der Pfeile."
 L["Tanks want green, everyone else wants to avoid red. Automatic detects your role."] =
     "Tanks wollen Grün, alle anderen wollen Rot vermeiden. Automatisch erkennt deine Rolle."
@@ -210,26 +204,19 @@ L["Shows the TrisThreat button on the minimap. Right-click it to hide it."] =
     "Zeigt den TrisThreat-Knopf an der Minimap. Rechtsklick blendet ihn aus."
 L["Tries a threat value on the preview and your target, no combat needed."] =
     "Probiert einen Threat-Wert an Vorschau und Ziel aus, ohne Kampf."
-L["Previews blue: another tank or pet holds the enemy. Tanks only."] =
-    "Zeigt Blau in der Vorschau: Ein anderer Tank oder Begleiter hält den Gegner. Nur Tanks."
+L["Previews teal: another tank or pet holds the enemy. Tanks only."] =
+    "Zeigt Türkis in der Vorschau: Ein anderer Tank oder Begleiter hält den Gegner. Nur Tanks."
 L["Drag the element in the preview. Dots mark snap spots; anywhere else places it freely."] =
     "Ziehe das Element in der Vorschau. Punkte markieren Rastpunkte; überall sonst steht es frei."
-L["Green at 0 % threat, red at 100 %. A tank holding the enemy sees its lead: green when large, red when small."] =
-    "Grün bei 0 % Threat, rot bei 100 %. Ein Tank, der den Gegner hält, sieht seinen Vorsprung: grün bei großem, rot bei kleinem."
+L["Green at 0 % threat, red at 100 %. A tank sees its lead: green when large, yellow when small. Lost it: orange (a damage dealer has it), dark red (a healer), teal (a tank)."] =
+    "Grün bei 0 % Threat, rot bei 100 %. Ein Tank sieht seinen Vorsprung: grün bei großem, gelb bei kleinem. Verloren: orange (ein Damage Dealer hat ihn), dunkelrot (ein Heiler), türkis (ein Tank)."
 -- Tooltips: Indicators
-L["How far the glow reaches above the bar."] = "Wie weit das Leuchten über die Leiste hinausreicht."
-L["How bright the glow is."] = "Wie hell das Leuchten ist."
-L["Low: bright almost to a hard edge. High: fades out over the whole reach."] = "Niedrig: hell bis fast zur harten Kante. Hoch: verläuft über die ganze Ausbreitung."
-L["Lengthens the glow at both ends; negative values shorten it."] =
-    "Verlängert das Leuchten an beiden Enden, negative Werte verkürzen es."
-L["Moves the glow left or right."] = "Verschiebt das Leuchten nach links oder rechts."
-L["Moves the glow down or up."] = "Verschiebt das Leuchten nach unten oder oben."
-L["Lights the bar of the enemy that is safe to attack."] = "Lässt die Leiste des Gegners leuchten, den du sicher angreifen kannst."
 L["Two arrows beside the health bar, pointing at it."] = "Zwei Pfeile neben der Lebensleiste, die auf sie zeigen."
 L["Marks your current target with arrows and a larger nameplate. Works for every role."] =
     "Markiert dein aktuelles Ziel mit Pfeilen und einer größeren Nameplate. Für jede Rolle."
-L["Marks enemies a group tank holds safely: glow, arrows, larger nameplate. Not for tanks."] =
-    "Markiert Gegner, die ein Gruppen-Tank sicher hält: Leuchten, Pfeile, größere Nameplate. Nicht für Tanks."
+L["Marks enemies a group tank holds safely: purple health bar, arrows. Not for tanks."] =
+    "Markiert Gegner, die ein Gruppen-Tank sicher hält: lila Lebensleiste, Pfeile. Nicht für Tanks."
+L["Color of the safe enemy's health bar."] = "Farbe der Lebensleiste des sicheren Gegners."
 L["Gap between bar and arrows. Negative values overlap the bar."] =
     "Abstand zwischen Leiste und Pfeilen. Negative Werte überlappen die Leiste."
 L["Moves the arrows down or up."] = "Verschiebt die Pfeile nach unten oder oben."

@@ -66,97 +66,7 @@ function ns.CreateElement()
     return el
 end
 
--- Safe-target glow: a feathered light above the health bar's top edge (one straight edge, two radial end caps),
--- radiating upward, so the bar's fill and dark track stay readable.
-ns.GLOW_COLOR = { 0.2, 0.85, 1.0 }
-function ns.GetSafeGlowColor()
-    return TrisThreatDB and TrisThreatDB.safeGlowColor or ns.GLOW_COLOR
-end
-local GLOW_TEXTURE = "Interface\\AddOns\\TrisThreat\\Assets\\Glow.tga"
-local GLOW_SINK = 0 -- px the light starts inside the bar's top edge: 0, so it never shows through the empty track
--- Glow.tga (tools/Generate-GlowTexture.js): 20 feather tiles of TILE px, each in a CELL with a GUTTER of repeated
--- edge texels, so filtering and mips never reach a neighbor tile.
-local ATLAS = { w = 512, h = 512, tile = 64, gutter = 8, cell = 80, cols = 6 }
-ns.GLOW_ATLAS = ATLAS
-
--- Applies the strength/feather settings to the three non-overlapping glow regions.
-local function colorGlow(g)
-    local alpha = (TrisThreatDB.glowStrength or 90) / 100
-    local tile = math.max(0, math.min(19, math.floor((TrisThreatDB.glowFeather or 100) / 5 + 0.5) - 1))
-    local u = (tile % ATLAS.cols) * ATLAS.cell + ATLAS.gutter + 0.5
-    local v = math.floor(tile / ATLAS.cols) * ATLAS.cell + ATLAS.gutter + 0.5
-    local span = ATLAS.tile - 1
-    local function coords(region, x1, y1, x2, y2)
-        region:SetTexCoord((u + x1 * span) / ATLAS.w, (u + x2 * span) / ATLAS.w,
-            (v + y1 * span) / ATLAS.h, (v + y2 * span) / ATLAS.h)
-    end
-    -- Edge samples use one axis of the same radial profile as the corners, without stretching the corners.
-    coords(g.top, 0, 1, 0, 0)
-    coords(g.topLeft, 1, 1, 0, 0)
-    coords(g.topRight, 0, 1, 1, 0)
-    for _, region in ipairs(g.regions) do
-        region:SetVertexColor(g.color[1], g.color[2], g.color[3], alpha)
-    end
-end
-
-function ns.CreateBroadGlow(color)
-    local f = CreateFrame("Frame", nil, UIParent)
-    f.regions, f.color = {}, color or ns.GetSafeGlowColor()
-    f:SetAlpha(0)
-    for _, key in ipairs({ "top", "topLeft", "topRight" }) do
-        local t = f:CreateTexture(nil, "BACKGROUND")
-        t:SetTexture(GLOW_TEXTURE)
-        t:SetBlendMode("BLEND")
-        f[key], f.regions[#f.regions + 1] = t, t
-    end
-    return f
-end
-
--- g is `reach` tall and sits on the bar's top edge: radial end caps at both ends, the straight edge between them.
--- Anchored to g's corners, so they follow g's size without relayout; only a changed reach needs this.
-local function layoutGlow(g, reach)
-    local function put(region, p1, rel1, x1, y1, p2, rel2, x2, y2)
-        region:ClearAllPoints()
-        region:SetPoint(p1, g, rel1, x1, y1)
-        if p2 then region:SetPoint(p2, g, rel2, x2, y2) else region:SetSize(reach, reach) end
-    end
-    put(g.topLeft, "TOPLEFT", "TOPLEFT", 0, 0)
-    put(g.topRight, "TOPRIGHT", "TOPRIGHT", 0, 0)
-    put(g.top, "TOPLEFT", "TOPLEFT", reach, 0, "BOTTOMRIGHT", "TOPRIGHT", -reach, -reach)
-end
-
--- The glow belongs to the nameplate's health bar only (the threat element is not an input, it may be missing).
-function ns.PlaceBroadGlow(g, parts)
-    local parent = parts.uf
-    g:SetParent(parent)
-    g:SetFrameStrata(parent:GetFrameStrata())
-    -- Keep the light behind the health bar so its empty track remains legible.
-    local barLevel = parts.bar and parts.bar.GetFrameLevel and parts.bar:GetFrameLevel()
-    local glowLevel = type(barLevel) == "number" and barLevel - 1 or parent:GetFrameLevel()
-    g:SetFrameLevel(math.max(parent:GetFrameLevel(), glowLevel))
-    g:ClearAllPoints()
-    local reach = TrisThreatDB.glowReach or 40
-    -- The two end caps are reach wide each and must fit inside the bar, so a narrow plate shortens the glow.
-    local barWidth = parts.bar.GetWidth and parts.bar:GetWidth()
-    if type(barWidth) == "number" and barWidth > 0 then reach = math.min(reach, math.floor(barWidth / 2)) end
-    local db = TrisThreatDB
-    -- Length: px added to (negative: taken from) each end. The two caps must still fit, so the glow never gets
-    -- narrower than 2 * reach.
-    local length = db.glowLength or 0
-    if type(barWidth) == "number" and barWidth > 0 then length = math.max(length, reach - barWidth / 2) end
-    local x, y = db.glowX or 0, db.glowY or 0
-    -- Anchored to the nameplate's health bar only (the threat element may be missing or elsewhere): by default exactly
-    -- its width, so no feather reaches past the plate's left or right edge, starting at
-    -- the bar's top edge (GLOW_SINK px inside it, 0 by default). The glow sits behind the bar, so its track stays readable.
-    -- Length, X and Y move it from there.
-    g:SetPoint("TOPLEFT", parts.bar, "TOPLEFT", x - length, reach - GLOW_SINK + y)
-    g:SetPoint("BOTTOMRIGHT", parts.bar, "TOPRIGHT", x + length, -GLOW_SINK + y)
-    local style = reach .. ":" .. (db.glowStrength or 90) .. ":" .. (db.glowFeather or 100)
-        .. ":" .. table.concat(g.color, ":")
-    if g.style ~= style then g.style = style; colorGlow(g); layoutGlow(g, reach) end -- settings changed
-end
-
--- A pooled or reparented element must not keep a glow anchored across two nameplate trees.
+-- A pooled or reparented frame (arrows) must not stay anchored across two nameplate trees.
 function ns.DetachBroadGlow(g)
     if not g then return end
     if g.transition then g.transition:Stop() end
@@ -187,26 +97,17 @@ function ns.FadeBroadGlow(g, from, to, duration, onFinished)
     g.transition:Play()
 end
 
--- A glow kept on `owner[key]` (an element, so each plate has its own).
-function ns.ShowBroadGlow(owner, key, color, parts)
-    local g = owner[key]
-    if not g then g = ns.CreateBroadGlow(color); owner[key] = g end
-    g.color = color or ns.GetSafeGlowColor()
-    ns.PlaceBroadGlow(g, parts)
-    g:Show()
-    if g:GetAlpha() < 1 then ns.FadeBroadGlow(g, g:GetAlpha(), 1, 0.15) end
-end
-
+-- Hides a frame kept on `owner[key]` (the options preview's arrows).
 function ns.HideBroadGlow(owner, key)
     local g = owner and owner[key]
     if g then if g.transition then g.transition:Stop() end; g:SetAlpha(1); g:Hide() end
 end
 
 ----------------------------------------------------------------------------------------------------
--- Arrows indicator: two chevrons beside the health bar, pointing at it (same condition as the glow).
+-- Arrows indicator: two chevrons beside the health bar, pointing at it (same condition as the safe enemy's purple bar).
 -- Assets/Arrow.tga (tools/Generate-ArrowArt.py) is a white chevron pointing right with a dark outline; tinted by the
 -- arrow color. The right-hand arrow is the same texture mirrored. They are anchored to the health bar and moved out
--- past whatever else sits beside it (sideReach); pooled, faded and detached like the glow (DetachBroadGlow / FadeBroadGlow).
+-- past whatever else sits beside it (sideReach); pooled, faded and detached by the DetachBroadGlow / FadeBroadGlow helpers.
 ----------------------------------------------------------------------------------------------------
 
 ns.ARROW_COLOR = { 1, 0.82, 0 }
@@ -343,7 +244,7 @@ local function configure(el, look, side)
         el.fill:SetAllPoints()
         if hasAtlas(ATLAS_BAR_FILL) then el.fill:GetStatusBarTexture():SetAtlas(ATLAS_BAR_FILL, false) end
         setFont(el.text, "SystemFont_NamePlate_Outlined", 9)
-        el.text:SetShadowColor(0, 0, 0, 1) -- the number sits on the glow's bright inner edge
+        el.text:SetShadowColor(0, 0, 0, 1) -- the number sits on the bar
         el.text:SetShadowOffset(1, -1)
         el.text:SetPoint("LEFT", el, "RIGHT", 8, 0)
     elseif look == "segment" then
@@ -389,7 +290,6 @@ function ns.PlaceElement(el, parts, spec)
     local parent = parts.bar and parts.bar.GetParent and parts.bar:GetParent() or parts.uf
     local previousParent = el.GetParent and el:GetParent()
     if previousParent and previousParent ~= parent then
-        ns.DetachBroadGlow(el.safeGlow)
         ns.DetachArrows(el.safeArrows)
         ns.DetachArrows(el.targetArrows)
         el:ClearAllPoints()

@@ -48,7 +48,7 @@ local TIPS = {
     ["Color"] = "Chooses what takes the threat color: number, background, both or neither. A strip's fill is always colored.",
     ["Color the health bar"] = "Tints the filled part of the health bar. Blizzard nameplates only.",
     ["Number on the strip"] = "Shows the threat number at the strip's right end. Strip mode only.",
-    ["Glow color"] = "Color of the glow.",
+    ["Safe color"] = "Color of the safe enemy's health bar.",
     ["Arrow color"] = "Color of the arrows.",
     ["Role"] = "Tanks want green, everyone else wants to avoid red. Automatic detects your role.",
     ["Bars"] = "How the strip scales: by each enemy's own lead, or compared across enemies. Strip mode only.",
@@ -59,23 +59,15 @@ local TIPS = {
     ["Hide on trivial mobs"] = "Hides the element on trivial and minor enemies.",
     ["Show minimap icon"] = "Shows the TrisThreat button on the minimap. Right-click it to hide it.",
     ["Preview threat"] = "Tries a threat value on the preview and your target, no combat needed.",
-    ["Off-tank"] = "Previews blue: another tank or pet holds the enemy. Tanks only.",
-    ["Reach"] = "How far the glow reaches above the bar.",
-    ["Strength"] = "How bright the glow is.",
-    ["Softness"] = "Low: bright almost to a hard edge. High: fades out over the whole reach.",
-    ["Length"] = "Lengthens the glow at both ends; negative values shorten it.",
-    ["X"] = "Moves the glow left or right.",
-    ["Y"] = "Moves the glow down or up.",
-    ["Glow"] = "Lights the bar of the enemy that is safe to attack.",
+    ["Off-tank"] = "Previews teal: another tank or pet holds the enemy. Tanks only.",
     ["Scale"] = "Makes the nameplate larger.",
     ["Font"] = "Typeface of the list's text. Fonts of installed SharedMedia addons appear here too.",
     ["Outline"] = "Outline around the list's text.",
     ["Text size"] = "Font size of the list's text in points.",
-    ["Safe size"] = "How large the safe enemy's nameplate gets (1.0 is normal).",
     ["Target size"] = "How large your target's nameplate gets (1.0 is normal).",
     ["Arrows"] = "Two arrows beside the health bar, pointing at it.",
     ["My target"] = "Marks your current target with arrows and a larger nameplate. Works for every role.",
-    ["Safe enemy"] = "Marks enemies a group tank holds safely: glow, arrows, larger nameplate. Not for tanks.",
+    ["Safe enemy"] = "Marks enemies a group tank holds safely: purple health bar, arrows. Not for tanks.",
     ["Arrow size"] = "Scales the arrows from half to double size.",
     ["Distance"] = "Gap between bar and arrows. Negative values overlap the bar.",
     ["Y offset"] = "Moves the arrows down or up.",
@@ -360,7 +352,7 @@ local function buildMock(parent, y)
 
     mock = { panel = panel, uf = uf, bar = bar, element = ns.CreateElement() }
     mock.parts = { uf = uf, bar = bar, level = level, mock = true }
-    mock.element.parts = mock.parts -- the aggro glow of the mock element wraps the mock plate
+    mock.element.parts = mock.parts -- the mock element is placed on the mock plate
 
     -- Drag the element anywhere in the preview. While the mouse is down, every snap spot is outlined; dropping on
     -- one picks that mode and side, dropping anywhere else places the element freely (what you see is what you get).
@@ -486,13 +478,12 @@ local function buildMock(parent, y)
     ns.mock = mock
 end
 
--- Shows the safe-target halo in the preview and briefly on the real target.
--- The preview shows each indicator for as long as its checkbox is on (RefreshMock); toggling one also flashes the real target.
-ns.glowKind = "safe"
-function ns.FlashGlow(_, mockOnly)
+-- Shows the safe enemy's marks in the preview and briefly (purple bar) on the real target.
+-- The preview shows each mark for as long as its switch is on (RefreshMock); toggling one also flashes the real target.
+function ns.FlashSafe(mockOnly)
     if not mock then return end
     ns.RefreshMock()
-    if ns.TestSafeGlow and not mockOnly and (TrisThreatDB.safeGlow or TrisThreatDB.arrows or TrisThreatDB.scaleUp) then ns.TestSafeGlow() end
+    if ns.TestSafe and not mockOnly and (TrisThreatDB.safeMark or TrisThreatDB.arrows) then ns.TestSafe() end
 end
 
 function ns.RefreshMock()
@@ -505,17 +496,13 @@ function ns.RefreshMock()
     ns.Arrange(mock.element, mock.parts)
     ns.PaintElement(mock.element, color, ns.previewPercent .. "%", ns.previewPercent, true, 0, 100)
     if mock.percentText then mock.percentText:SetText(ns.previewPercent .. "%") end
-    -- The preview shows the open group's marks: your target's arrows, or the safe enemy's glow and arrows.
+    -- The preview shows the open group's marks: your target's arrows, or the safe enemy's purple bar and arrows.
     local kind = ns.PreviewGroup and ns.PreviewGroup() or "safe"
-    -- With a Scale indicator open, the preview plate is drawn at that size (the whole plate grows around its center).
+    if ns.OpenGroup and ns.OpenGroup() == "safe" and db.safeMark then mock.bar:SetStatusBarColor(db.safeColor[1], db.safeColor[2], db.safeColor[3]) end
+    -- With the target's Scale indicator open, the preview plate is drawn at that size (the whole plate grows around its center).
     local open = ns.OpenIndicator and ns.OpenIndicator()
-    local size = open == "target/scale" and db.targetScale or open == "safe/scale" and db.scaleMax or 1
+    local size = open == "target/scale" and db.targetScale or 1
     mock.uf:SetScale(type(size) == "number" and size or 1)
-    if kind ~= "target" and db.safeGlow then
-        ns.ShowBroadGlow(mock, "safeGlow", ns.GetSafeGlowColor(), mock.parts)
-    else
-        ns.HideBroadGlow(mock, "safeGlow")
-    end
     if (kind == "target" and db.targetArrows) or (kind ~= "target" and db.arrows) then
         ns.ShowArrows(mock, "safeArrows", mock.parts, kind)
     else
@@ -715,15 +702,16 @@ local function build()
 
     -- Threat Bar: everything about the bar on the nameplates, in four groups. y runs down from the box top.
     local bar, barSection = section("threatBar", "Threat Bar", 0, { key = "enabled", tip = "Show threat bar", after = onLayoutChanged })
-    local function heading(text, y)
-        local fs = label(bar, text, "GameFontNormalSmall")
+    local function heading(text, y, box)
+        box = box or bar
+        local fs = label(box, text, "GameFontNormalSmall")
         fs:SetTextColor(1, 0.82, 0.2)
-        fs:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1 + 2, y)
-        local rule = bar:CreateTexture(nil, "ARTWORK")
+        fs:SetPoint("TOPLEFT", box, "TOPLEFT", COL1 + 2, y)
+        local rule = box:CreateTexture(nil, "ARTWORK")
         rule:SetColorTexture(0.35, 0.29, 0.18, 0.7)
         rule:SetHeight(1)
-        rule:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1, y - 14)
-        rule:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -COL1, y - 14)
+        rule:SetPoint("TOPLEFT", box, "TOPLEFT", COL1, y - 14)
+        rule:SetPoint("TOPRIGHT", box, "TOPRIGHT", -COL1, y - 14)
         return y - 20
     end
     local drag = label(bar, "Drag the element in the preview. Dots mark snap spots; anywhere else places it freely.", "GameFontNormalSmall")
@@ -750,7 +738,7 @@ local function build()
     y = y - 26
     checkbox(bar, "Number on the strip", COL1, y, "stripText")
     y = y - 26
-    local legend = label(bar, "Green at 0 % threat, red at 100 %. A tank holding the enemy sees its lead: green when large, red when small.", "GameFontNormalSmall")
+    local legend = label(bar, "Green at 0 % threat, red at 100 %. A tank sees its lead: green when large, yellow when small. Lost it: orange (a damage dealer has it), dark red (a healer), teal (a tank).", "GameFontNormalSmall")
     legend:SetPoint("TOPLEFT", bar, "TOPLEFT", COL2 + 2, lookTop)
     legend:SetWidth(COLW)
     legend:SetJustifyH("LEFT")
@@ -782,7 +770,7 @@ local function build()
     ns.detectedText:SetJustifyH("LEFT")
 
     -- Indicators: two groups ("My target", "Safe enemy"), nested accordions. A group is a header bar with +/- and its
-    -- on/off switch; open, it lists its indicators the same way (Glow, Arrows, Scale), and an open indicator shows its
+    -- on/off switch; open, it lists its indicators the same way (Arrows, Scale), and an open indicator shows its
     -- settings. One group is open at a time, and one indicator per group; the section's height follows.
     y = heading("Indicators", y - 24)
     local indicatorsTop, ROW, INDENT = y, 26, 16
@@ -794,6 +782,7 @@ local function build()
     end
     -- The preview nameplate shows the open group's marks (the safe enemy's while none is open).
     ns.PreviewGroup = function() return openGroup or "safe" end
+    ns.OpenGroup = function() return openGroup end -- nil while every group is closed
     local function layoutIndicators()
         local at = indicatorsTop
         for _, key in ipairs(groups) do
@@ -803,6 +792,14 @@ local function build()
             g.header:SetPoint("TOPLEFT", bar, "TOPLEFT", COL1, at)
             g.header.arrow:SetText(open and "-" or "+")
             at = at - ROW
+            if g.row then -- a fixed row under the header (the safe color), shown while the group is open
+                g.row:SetShown(open)
+                if open then
+                    g.row:ClearAllPoints()
+                    g.row:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, at)
+                    at = at - g.row.rowHeight
+                end
+            end
             for _, leaf in ipairs(g.leaves) do
                 local leafOpen = open and g.openLeaf == leaf.key
                 leaf.header:SetShown(open)
@@ -928,7 +925,7 @@ local function build()
         end
         return button
     end
-    local function previewAfter() ns.FlashGlow(ns.glowKind, true) end
+    local function previewAfter() ns.FlashSafe(true) end
 
     -- Arrow settings of one group: kind "target" uses the targetArrow* keys, anything else the arrow* keys.
     local function arrowSettings(sub, kind, after)
@@ -943,7 +940,7 @@ local function build()
     end
     -- Live on the real target: its own marks follow every change.
     local function targetAfter() ns.RefreshMock(); ns.RefreshSafe() end
-    local function safeAfter() ns.FlashGlow("safe") end
+    local function safeAfter() ns.FlashSafe() end
 
     -- My target: arrows and a larger nameplate on whatever you have selected, for every role.
     local target = group("target", "My target", "targetMark", targetAfter)
@@ -956,23 +953,13 @@ local function build()
 
     -- Safe enemy: what marks the enemy a group tank holds safely (not for tanks).
     local safe = group("safe", "Safe enemy", "safeMark", safeAfter)
-    -- Glow: a light on the bar's top edge, behind the bar. Reach and Length are px; X and Y move it.
-    indicator(safe, "glow", "Glow", "safeGlow", 104, safeAfter, function(sub)
-        colorButton(sub, "Glow color", COL1, -2, "Glow color", ns.GetSafeGlowColor,
-            function(r, g, b) TrisThreatDB.safeGlowColor = { r, g, b } end)
-        compactSlider(sub, "Strength", COL2, -4, "glowStrength", 10, 100, 5, " %", previewAfter)
-        compactSlider(sub, "Reach", COL1, -32, "glowReach", 10, 80, 2, " px", previewAfter)
-        compactSlider(sub, "Length", COL2, -32, "glowLength", -40, 40, 1, " px", previewAfter)
-        compactSlider(sub, "X", COL1, -56, "glowX", -40, 40, 1, " px", previewAfter)
-        compactSlider(sub, "Y", COL2, -56, "glowY", -40, 40, 1, " px", previewAfter)
-        compactSlider(sub, "Softness", COL1, -80, "glowFeather", 5, 100, 5, " %", previewAfter)
-    end)
+    -- The safe enemy's one color: its health bar turns this purple (no gradient); settings above the indicators.
+    safe.row = CreateFrame("Frame", nil, bar)
+    safe.row.rowHeight = 28
+    safe.row:SetSize(WIDTH, safe.row.rowHeight)
+    colorButton(safe.row, "Safe color", COL1 + INDENT, -2, "Safe color", function() return TrisThreatDB.safeColor end,
+        function(r, g, b) TrisThreatDB.safeColor = { r, g, b } end)
     indicator(safe, "arrows", "Arrows", "arrows", 82, safeAfter, function(sub) arrowSettings(sub, "safe", previewAfter) end)
-    -- Scale: the safe enemy's whole nameplate grows; the target flashes it while you drag.
-    indicator(safe, "scale", "Scale", "scaleUp", 34, safeAfter, function(sub)
-        compactSlider(sub, "Safe size", COL1, -4, "scaleMax", 1, 2, 0.1, "",
-            function() ns.RefreshMock(); ns.RefreshSafe(); if ns.TestSafeGlow then ns.TestSafeGlow() end end)
-    end)
     layoutIndicators()
 
     local general = section("general", "General", 34)
@@ -1000,33 +987,34 @@ local function build()
     -- Threat list: what decides when and how it appears. The look (style, size, colors ...) is in its own dialog.
     local listBox, listSection = section("threatList", "Threat list", 0, { key = { "threatList", "enabled" }, tip = "Show threat list",
         after = function() onLayoutChanged(); ns.RefreshThreatList() end })
-    local ly = -6
+    -- Three groups like the threat bar: Display (where and when), Behavior (mode, lock, test, reset), Look (text, dialog).
+    local ly = heading("Display", -4, listBox)
     dropdown(listBox, "Show in", COL1, ly, { "threatList", "zone" }, {
         { value = "everywhere", text = "Everywhere" }, { value = "group", text = "Group only" },
         { value = "instance", text = "Dungeons and raids" },
     }, nil, ns.RefreshThreatList, 84)
+    dropdown(listBox, "Visibility", COL2, ly, { "threatList", "visibility" }, {
+        { value = "always", text = "Always" }, { value = "combat", text = "In Combat" }, { value = "hidden", text = "Hidden" },
+    }, nil, ns.RefreshThreatList, 84)
+    ly = heading("Behavior", ly - 38, listBox)
     -- Mode and test mode live in ThreatList.lua (mode is refused in combat, test mode never starts there).
     local combatNote = function() if InCombatLockdown and InCombatLockdown() then return "Cannot be changed in combat." end end
-    local listMode = dropdown(listBox, "Mode", COL2, ly, { get = function(db) return db.threatList.mode end,
+    local listMode = dropdown(listBox, "Mode", COL1, ly, { get = function(db) return db.threatList.mode end,
         set = function(_, value) ns.ChangeThreatList("mode", value) end }, {
         { value = "sorted", text = "Sorted" }, { value = "interactive", text = "Interactive" },
     }, combatNote, nil, 84)
-    ly = ly - 32
-    dropdown(listBox, "Visibility", COL1, ly, { "threatList", "visibility" }, {
-        { value = "always", text = "Always" }, { value = "combat", text = "In Combat" }, { value = "hidden", text = "Hidden" },
-    }, nil, ns.RefreshThreatList, 84)
     checkbox(listBox, "Lock position", COL2, ly - 1, { "threatList", "locked" }, ns.RefreshThreatList)
     ly = ly - 32
     local listTest = checkbox(listBox, "Test mode", COL1, ly - 1, { get = function() return ns.ThreatListTesting() end,
         set = function(_, value) ns.SetThreatListTest(value) end })
     listTest.title = listTest.label -- dimmed with the checkbox
-    local listSettings = CreateFrame("Button", nil, listBox, "UIPanelButtonTemplate")
-    listSettings:SetSize(174, 24)
-    listSettings:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL2, ly + 1)
-    listSettings:SetText(L["Appearance…"])
-    addTooltip(listSettings, "Appearance…")
-    listSettings:SetScript("OnClick", function() ns.OpenThreatListOptions() end)
-    ly = ly - 32
+    local listReset = CreateFrame("Button", nil, listBox, "UIPanelButtonTemplate")
+    listReset:SetSize(140, 24)
+    listReset:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL2, ly + 1)
+    listReset:SetText(L["Reset position"])
+    ns.AddTooltip(listReset, "Reset position", "Moves the list back to its default place.")
+    listReset:SetScript("OnClick", function() ns.ResetThreatListPosition() end)
+    ly = heading("Look", ly - 34, listBox)
     -- Text of the list: face (scrolling menu, the SharedMedia list can be long), outline and size in points.
     local fontLabel = label(listBox, L["Font"])
     fontLabel:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL1 + 2, ly - 5)
@@ -1066,14 +1054,13 @@ local function build()
     }, nil, nil, 64)
     ly = ly - 32
     compactSlider(listBox, "Text size", COL1, ly, { "threatList", "textSize" }, 8, 40, 1, " pt", ns.RefreshThreatList)
-    ly = ly - 32
-    local listReset = CreateFrame("Button", nil, listBox, "UIPanelButtonTemplate")
-    listReset:SetSize(140, 24)
-    listReset:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL1, ly + 1)
-    listReset:SetText(L["Reset position"])
-    ns.AddTooltip(listReset, "Reset position", "Moves the list back to its default place.")
-    listReset:SetScript("OnClick", function() ns.ResetThreatListPosition() end)
-    listSection.setHeight(-ly + 28)
+    local listSettings = CreateFrame("Button", nil, listBox, "UIPanelButtonTemplate")
+    listSettings:SetSize(174, 24)
+    listSettings:SetPoint("TOPLEFT", listBox, "TOPLEFT", COL2, ly + 1)
+    listSettings:SetText(L["Appearance…"])
+    addTooltip(listSettings, "Appearance…")
+    listSettings:SetScript("OnClick", function() ns.OpenThreatListOptions() end)
+    listSection.setHeight(-ly + 30)
     controls[#controls + 1] = function() -- no mode change and no new test mode in combat
         local free = not (InCombatLockdown and InCombatLockdown())
         local toggle = free and UIDropDownMenu_EnableDropDown or UIDropDownMenu_DisableDropDown
@@ -1211,7 +1198,7 @@ local function dumpNameplate()
         .. (TrisThreatDB.debugLog and "/reload to save them." or L["Not saved: turn logging on with /trist log first."]))
 end
 
--- /trist log: toggles the diagnostic log (safe-glow decisions, /trist safe, /trist dump -> TrisLogs file, last 72 hours).
+-- /trist log: toggles the diagnostic log (safe-enemy decisions, /trist safe, /trist dump -> TrisLogs file, last 72 hours).
 local function toggleLog()
     TrisThreatDB.debugLog = TrisThreatDB.debugLog ~= true
     print("|cffe0ad3dTrisThreat|r: " .. (TrisThreatDB.debugLog and L["Diagnostic log on."] or L["Diagnostic log off."]))

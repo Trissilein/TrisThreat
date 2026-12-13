@@ -73,8 +73,8 @@ function ns.BuildManaGoOptions(box)
         local readout = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         readout:SetPoint("LEFT", box, "TOPLEFT", 450, y - 4)
         local s = CreateFrame("Slider", nil, box, "OptionsSliderTemplate")
-        s:SetPoint("TOPLEFT", box, "TOPLEFT", 200, y - 1)
-        s:SetSize(240, 16)
+        s:SetPoint("TOPLEFT", box, "TOPLEFT", 206, y - 1)
+        s:SetSize(234, 16)
         s:SetMinMaxValues(low, high)
         s:SetValueStep(step)
         s:SetObeyStepOnDrag(true)
@@ -100,7 +100,7 @@ function ns.BuildManaGoOptions(box)
     -- The on/off switch of the feature is in the section header (Options.lua).
     local auto = checkBox("Automatically show group healers", 16, -12, "auto", TIPS.auto)
     local locked = checkBox("Lock ManaGo", 310, -12, "locked", TIPS.lock)
-    button(L["Reset ManaGo"], 450, -10, 150, function()
+    button(L["Reset ManaGo"], 450, -10, 110, function()
         ns.ResetManaGo(config())
         apply()
     end, "Reset ManaGo", TIPS.reset)
@@ -111,7 +111,7 @@ function ns.BuildManaGoOptions(box)
     visLabel:SetText(L["Visibility"])
     local visibility = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
     visibility:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -40)
-    UIDropDownMenu_SetWidth(visibility, 150)
+    UIDropDownMenu_SetWidth(visibility, 220)
     dropdownTip(visibility, "Visibility", TIPS.visibility)
     local VIS = { { key = "always", label = "Always" }, { key = "combat", label = "In Combat" }, { key = "idle", label = "Out of Combat" } }
     local function visText(key)
@@ -140,7 +140,7 @@ function ns.BuildManaGoOptions(box)
     zoneLabel:SetText(L["Show in"])
     local zone = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
     zone:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -70)
-    UIDropDownMenu_SetWidth(zone, 150)
+    UIDropDownMenu_SetWidth(zone, 220)
     dropdownTip(zone, "Show in", TIPS.zone)
     local ZONES = { { key = "instance", label = "Dungeons and raids" }, { key = "everywhere", label = "Everywhere" } }
     local function zoneText(key)
@@ -190,7 +190,7 @@ function ns.BuildManaGoOptions(box)
         return list
     end
     local legacy
-    sound = button("", 206, -104, 165, function(self)
+    sound = button("", 206, -104, 235, function(self)
         if MenuUtil and MenuUtil.CreateContextMenu then
             MenuUtil.CreateContextMenu(self, function(_, root)
                 if root.SetScrollMode then pcall(root.SetScrollMode, root, SOUND_MENU_HEIGHT) end
@@ -225,10 +225,10 @@ function ns.BuildManaGoOptions(box)
     end, "Low mana warning sound", TIPS.sound)
     local soundText = sound.GetFontString and sound:GetFontString()
     if soundText then
-        soundText:SetWidth(150)
+        soundText:SetWidth(220)
         soundText:SetWordWrap(false)
     end
-    button(L["Play"], 380, -104, 90, function() ns.PlayManaGoSound(config().warnSound) end, "Play", TIPS.play)
+    button(L["Play"], 450, -104, 110, function() ns.PlayManaGoSound(config().warnSound) end, "Play", TIPS.play)
 
     -- Channel (PlaySound's second argument) and volume (% of that channel's own volume setting, see ManaGo.lua).
     local channelLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -236,7 +236,7 @@ function ns.BuildManaGoOptions(box)
     channelLabel:SetText(L["Sound channel"])
     local channel = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
     channel:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -130)
-    UIDropDownMenu_SetWidth(channel, 150)
+    UIDropDownMenu_SetWidth(channel, 220)
     dropdownTip(channel, "Sound channel", TIPS.channel)
     local function channelText(key)
         for _, entry in ipairs(ns.MANAGO_CHANNELS) do
@@ -265,9 +265,9 @@ function ns.BuildManaGoOptions(box)
 
     -- At the pull (start of combat), for readable bubbles below the threshold only. Test: the player as the low healer.
     local speak = checkBox("Speak when a healer is low at the pull", 16, -230, "speakPull", TIPS.speak)
-    button(L["Test"], 440, -228, 90, function() ns.TestManaGoSpeech() end, "Test", TIPS.speakTest)
+    button(L["Test"], 450, -228, 110, function() ns.TestManaGoSpeech() end, "Test", TIPS.speakTest)
     local warning = checkBox("Show a warning text at the pull", 16, -260, "pullText", TIPS.text)
-    button(L["Test"], 440, -258, 90, function() ns.TestManaGoWarning() end, "Test", TIPS.textTest)
+    button(L["Test"], 450, -258, 110, function() ns.TestManaGoWarning() end, "Test", TIPS.textTest)
 
     -- Language of the mana line a bubble click sends to the group (the group may not speak the game's language).
     local langLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -275,7 +275,7 @@ function ns.BuildManaGoOptions(box)
     langLabel:SetText(L["Chat language"])
     local lang = CreateFrame("Frame", nil, box, "UIDropDownMenuTemplate")
     lang:SetPoint("TOPLEFT", box, "TOPLEFT", 190, -290)
-    UIDropDownMenu_SetWidth(lang, 150)
+    UIDropDownMenu_SetWidth(lang, 220)
     dropdownTip(lang, "Chat language", TIPS.callLang)
     local LANGS = { { key = "en", label = "English" }, { key = "de", label = "Deutsch" } }
     local function langText(key)
