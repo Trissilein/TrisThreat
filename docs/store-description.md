@@ -6,4 +6,4 @@ TrisThreat for WoW Forever has three parts: a **threat bar** (a threat element o
 
 Open the settings with `/trist`.
 
-WoW Forever hides some threat and mana values from addons. In those cases the threat list is unsorted and the ManaGo warning only works where the value is readable.
+WoW Forever hides some threat and mana values from addons. The threat list stays unsorted when threat is hidden. ManaGo can still detect low mana when the game exposes a readable threshold result, even while the raw mana value stays protected.

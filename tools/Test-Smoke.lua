@@ -11,7 +11,7 @@ local returns = {
     GetFrameLevel = function() return 1 end,
     GetAlpha = function(self) return rawget(self, "__alpha") or 1 end,
     SetAlpha = function(self, alpha)
-        assert(type(alpha) == "number", "SetAlpha requires a number")
+        assert(type(alpha) == "number" or (type(alpha) == "table" and alpha.n ~= nil), "SetAlpha requires a number")
         rawset(self, "__alpha", alpha)
     end,
     Play = function(self) local finish = rawget(self, "__script_OnFinished"); if finish then finish(self) end end,
@@ -140,7 +140,18 @@ _G.C_NamePlate = { GetNamePlateForUnit = function() return plate end, GetNamePla
 
 -- Secret-value stand-in: the API returns it, the addon must treat it as unreadable.
 local SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
-_G.issecretvalue = function(value) return value == SECRET end
+-- A secret NUMBER (what a protected value's step-curve result is in the real client): a widget accepts it, Lua cannot read it.
+local SECRET_NUMBER = {}
+_G.curveSecret = true -- false: the client hands curve results back readable
+function _G.curveResult(value)
+    if _G.curveSecret and type(value) == "number" then return setmetatable({ n = value }, SECRET_NUMBER) end
+    return value
+end
+function _G.pulseAlpha(widget) -- the alpha number behind whatever the stub stored
+    local alpha = widget.pulse:GetAlpha()
+    return type(alpha) == "table" and alpha.n or alpha
+end
+_G.issecretvalue = function(value) return value == SECRET or getmetatable(value) == SECRET_NUMBER end
 
 local capsuleFrame -- Capsule.lua's event frame: the first frame with an OnEvent script created by the chunk that defines RefreshSafe
 local manaGoDriver -- ManaGo.lua's event frame: the last one with an OnEvent script (the volume guard comes before it)
@@ -189,7 +200,7 @@ do
         mockGlobal("UnitIsUnit", function(a, b) return units[a] and units[b] and units[a][1] == units[b][1] end),
         mockGlobal("UnitPowerMax", function() return 5000 end),
         mockGlobal("UnitPowerPercent", function(unit, _, _, curve)
-            if curve then return curve:Evaluate(power) end
+            if curve then return curveResult(curve:Evaluate(power)) end
             return unit == protectedUnit and SECRET or power
         end),
     }
@@ -563,14 +574,42 @@ do
         local flashes, played = plays[2], #sounds
         step(0.1, "party1")
         check("ManaGo protected red: that bubble neither flashes nor sounds (the one sound is the readable bubble entering red)", plays[2] == flashes and #sounds == played + 1 and plays[1] == 4)
-        check("ManaGo protected red: the pulse alpha comes from the curve (1)", widgets[2].pulse:GetAlpha() == 1)
+        check("ManaGo protected red: the pulse alpha comes from the curve (1)", pulseAlpha(widgets[2]) == 1)
         step(0.8, "party1")
         check("ManaGo protected green: the pulse alpha comes from the curve (0), still silent",
-            widgets[2].pulse:GetAlpha() == 0 and plays[2] == flashes)
+            pulseAlpha(widgets[2]) == 0 and plays[2] == flashes)
         step(0.1, "party1")
         step(0.1, "party1")
         check("ManaGo protected value never flashes, however often it updates", plays[2] == flashes)
-        check("ManaGo readable bubble keeps its pulse off", widgets[1].pulse:GetAlpha() == 0)
+        check("ManaGo readable bubble keeps its pulse off", pulseAlpha(widgets[1]) == 0)
+
+        -- the silent probe: what a protected bubble lets Lua see, one line per distinct outcome, no command needed
+        local function probeLines()
+            local out, db = {}, _G.TrisThreatLogDB
+            local list = db and db.streams and db.streams.manago or {}
+            for _, entry in ipairs(list) do if entry.s:find("^probe") then out[#out + 1] = entry.s end end
+            return out
+        end
+        local lines = probeLines()
+        check("ManaGo protected bubble: the probe logged that the curve result is secret and cannot be compared",
+            #lines >= 1 and #lines <= 2 and lines[1]:find("secret", 1, true) and lines[1]:find("compare blocked", 1, true)
+            and lines[1]:find("unit party1", 1, true) ~= nil, lines[1])
+
+        -- if the client hands the step-curve result back READABLE, it is the low / not-low answer: flash + sound, once
+        _G.curveSecret = false
+        step(0.8, "party1")
+        local flashR, soundsR = plays[2], #sounds
+        step(0.1, "party1")
+        check("ManaGo readable curve result: a protected bubble flashes and the sound plays once", plays[2] == flashR + 1 and #sounds == soundsR + 1)
+        step(0.05, "party1")
+        check("ManaGo readable curve result: staying low does not repeat", plays[2] == flashR + 1 and #sounds == soundsR + 1)
+        step(0.8, "party1")
+        step(0.1, "party1")
+        check("ManaGo readable curve result: recovering and dropping again flashes and sounds again", plays[2] == flashR + 2 and #sounds == soundsR + 2)
+        lines = probeLines()
+        check("ManaGo the probe also logs the readable outcome (compare works)", lines[#lines]:find("compare works", 1, true) ~= nil and #lines <= 3, lines[#lines])
+        _G.curveSecret = true
+        step(0.8, "party1")
 
         -- power events: only mana of a shown bubble's own unit repaints it
         step(0.8)
@@ -659,7 +698,7 @@ do
         clock = clock + 10
         ns.ManaGoCombatStarted()
         check("ManaGo combat start with a secret value flashes nothing and raises no compare error",
-            plays[2] == c4 and widgets[2].pulse:GetAlpha() == 1)
+            plays[2] == c4 and pulseAlpha(widgets[2]) == 1)
         -- visibility: hidden bubbles do not alarm; "In combat" shows them exactly at the pull and alarms then
         step(0.20)
         local undoVis = mockGlobal("InCombatLockdown", function() return false end)
@@ -795,12 +834,12 @@ do
         step(0.35)
         check("ManaGo threshold 40 %: back at 42 % re-arms, the next drop triggers", plays[1] == h1 + 2 and #sounds == hs1 + 2)
         step(0.35, "party1")
-        check("ManaGo the pulse curve follows the threshold: 35 % protected pulses at 40 %", widgets[2].pulse:GetAlpha() == 1)
+        check("ManaGo the pulse curve follows the threshold: 35 % protected pulses at 40 %", pulseAlpha(widgets[2]) == 1)
         step(0.45, "party1")
-        check("ManaGo the pulse curve at 40 %: 45 % protected does not pulse", widgets[2].pulse:GetAlpha() == 0)
+        check("ManaGo the pulse curve at 40 %: 45 % protected does not pulse", pulseAlpha(widgets[2]) == 0)
         cfg.alarmBelow = 25
         step(0.35, "party1")
-        check("ManaGo lowering the threshold rebuilds the pulse curve: 35 % no longer pulses", widgets[2].pulse:GetAlpha() == 0)
+        check("ManaGo lowering the threshold rebuilds the pulse curve: 35 % no longer pulses", pulseAlpha(widgets[2]) == 0)
         local c40, c25 = ns.BuildManaGoAlphaCurve(40), ns.BuildManaGoAlphaCurve()
         check("ManaGo the alpha curve is built at the given percent, default the saved one",
             c40:Evaluate(0.39) == 1 and c40:Evaluate(0.4) == 0 and c25:Evaluate(0.24) == 1 and c25:Evaluate(0.25) == 0)
@@ -854,14 +893,14 @@ do
         check("ManaGo pull with the text off: spoken, no text", #spoken == 3 and fr.shown == false)
         cfg.pullText, cfg.speakPull = true, false
         local undoSecret = mockGlobal("UnitPowerPercent", function(_, _, _, curve)
-            if curve then return curve:Evaluate(power) end
+            if curve then return curveResult(curve:Evaluate(power)) end
             return SECRET
         end)
         step(0.1)
         cfg.speakPull = true
         pull()
         check("ManaGo pull with only protected values: no speech, no text, no compare error (the curve still ran)",
-            #spoken == 3 and fr.shown == false and widgets[1].pulse:GetAlpha() == 1)
+            #spoken == 3 and fr.shown == false and pulseAlpha(widgets[1]) == 1)
         undoSecret()
         step(0.8)
         check("ManaGo speech skips an unreadable name", ns.SpeakManaGo(SECRET) and spoken[#spoken][2] == "A healer is low on mana"

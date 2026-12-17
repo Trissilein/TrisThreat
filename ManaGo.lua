@@ -901,6 +901,51 @@ end
 --    SetValue, the color curve and the alpha curve. The alpha curve is a step (1 below the threshold, 0 above; rebuilt when the threshold changes): the
 --    client evaluates it and updatePower hands the result to SetAlpha of a looping pulse overlay, so a low bubble
 --    pulses without Lua ever knowing. No flash, no sound in that case.
+-- A bubble just reached "low": flash + sound (debounced) once, and note it for the pull call. `value` is nil when only
+-- low / not low is known (protected value whose step-curve result is readable).
+local function lowReached(f, value)
+    if combatEnded or combatStarted or not alarmed[f.key] then warn(f) end
+    alarmed[f.key] = true
+    if combatStarted then
+        local who = f.entry and f.entry.candidate
+        PULL[#PULL + 1] = { name = who and who.name, class = who and who.class, value = value or 0 }
+    end
+end
+
+-- Silent, automatic probe (no command, nothing to do in combat): what a PROTECTED bubble lets Lua see. One line per
+-- distinct outcome and session into the "manago" log stream (TrisLogs saves it): is the step-curve result / the curve
+-- colour secret, does comparing it raise, and in which context. Never formats a value that might be secret.
+local probed = {}
+if ns.Log and ns.Log.SetCap then ns.Log.SetCap("manago", 50) end
+local function probe(f, alphaResult, color)
+    local Log = ns.Log
+    if not (Log and Log.Add) then return end
+    -- The key holds only the classes (type + secret/readable), so the log gets one line per outcome, never one per value.
+    local function tag(v) return type(v) .. (secret(v) and " secret" or " readable") end
+    local function number(v) -- the value itself, only when it is a readable number (the first line of an outcome)
+        if type(v) == "number" and not secret(v) then return string.format("=%.3f", v) end
+        return ""
+    end
+    local okRGB, r = pcall(function() return (color:GetRGB()) end)
+    local okCmp = pcall(function() return alphaResult >= 0.5 end)
+    local okPulse, pulseAlpha = pcall(f.pulse.GetAlpha, f.pulse)
+    local okBar, barValue = pcall(f.bar.GetValue, f.bar)
+    local key = table.concat({
+        "alpha " .. tag(alphaResult),
+        "red " .. (okRGB and tag(r) or "GetRGB failed"),
+        "compare " .. (okCmp and "works" or "blocked"),
+        "pulseAlpha " .. (okPulse and tag(pulseAlpha) or "err"),
+        "barValue " .. (okBar and tag(barValue) or "err"),
+    }, ", ")
+    if probed[key] then return end
+    probed[key] = true
+    local okZone, inZone, zone = pcall(IsInInstance)
+    local okFight, fighting = pcall(UnitAffectingCombat, "player")
+    Log.Add("manago", "probe " .. key .. " | alpha" .. number(alphaResult) .. " red" .. (okRGB and number(r) or "") ..
+        " | instance " .. tostring(okZone and zone or "?") .. ", combat "
+        .. tostring(okFight and not secret(fighting) and fighting or "?") .. ", unit " .. tostring(f.unit))
+end
+
 local function updatePower(f)
     local unit = f.unit
     if not unit then return grayOut(f) end
@@ -913,28 +958,32 @@ local function updatePower(f)
         f.pulse:SetAlpha(0)
         local below = alarmLevel(currentConfig())
         if value < below / 100 then
-            if combatEnded or combatStarted or not alarmed[f.key] then warn(f) end
-            alarmed[f.key] = true
-            if combatStarted then
-                local who = f.entry and f.entry.candidate
-                PULL[#PULL + 1] = { name = who and who.name, class = who and who.class, value = value }
-            end
+            lowReached(f, value)
         elseif value >= (below + ALARM.gap) / 100 then
             alarmed[f.key] = nil
         end
         f.light:SetVertexColor(ns.GetManaGoColor(value * 100))
         return
     end
-    local pulsing = false
+    local pulsing, alphaResult, color = false, nil, nil
     if alphaCurve then
-        local alphaOK, result = pcall(UnitPowerPercent, unit, 0, false, alphaCurve)
-        pulsing = alphaOK and pcall(f.pulse.SetAlpha, f.pulse, result)
+        local alphaOK
+        alphaOK, alphaResult = pcall(UnitPowerPercent, unit, 0, false, alphaCurve)
+        pulsing = alphaOK and pcall(f.pulse.SetAlpha, f.pulse, alphaResult)
+        -- If this client hands the step result back readable (not secret), it IS the low / not-low answer: the same
+        -- flash + sound as for a readable value. A secret result stays untouched (no compare, no sound).
+        if alphaOK and type(alphaResult) == "number" and not secret(alphaResult) then
+            if alphaResult >= 0.5 then lowReached(f, nil) else alarmed[f.key] = nil end
+        end
     end
     if not pulsing then f.pulse:SetAlpha(0) end
     if curve then
-        local colorOK, color = pcall(UnitPowerPercent, unit, 0, false, curve)
-        if colorOK and pcall(function() f.light:SetVertexColor(color:GetRGB()) end) then return end
+        local colorOK
+        colorOK, color = pcall(UnitPowerPercent, unit, 0, false, curve)
+        if not colorOK then color = nil end
     end
+    pcall(probe, f, alphaResult, color)
+    if color and pcall(function() f.light:SetVertexColor(color:GetRGB()) end) then return end
     f.light:SetVertexColor(GRAY, GRAY + 0.02, GRAY + 0.06)
 end
 

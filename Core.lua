@@ -195,11 +195,14 @@ local function classOf(unit)
     return class
 end
 
--- Does this group member tank: the assigned TANK role, or a readable tank form/stance/aura (Bear Form and the like).
+-- Does this group member tank: the assigned TANK role, or (with no role assigned) a readable tank form/stance/aura
+-- (Bear Form and the like). An assigned HEALER or DAMAGER role wins over the aura.
 -- On Forever a Warrior's or Paladin's aura does not count (Righteous Fury or a stance on a two-hander is no tank; their
 -- shield decides, and other players' gear is not readable without inspecting them).
 function ns.IsGroupTank(unit)
-    if ns.GroupRole(unit) == "TANK" then return true end
+    local role = ns.GroupRole(unit)
+    if role == "TANK" then return true end
+    if role == "HEALER" or role == "DAMAGER" then return false end
     if type(UnitHasEffectivelyTankAura) ~= "function" then return false end
     local class = classOf(unit)
     if not GetSpecialization and (class == "WARRIOR" or class == "PALADIN") then return false end
@@ -366,6 +369,11 @@ end
 
 ns.SAFE_LEAD = 150  -- holder's threat in % of the next one on the list (UnitThreatPercentageOfLead)
 ns.SAFE_SHARE = 60  -- your threat in % of the holder's (UnitDetailedThreatSituation raw percentage)
+-- In combat lead and share are secret, so status and lead category alone say "safe" - also in the first seconds of a
+-- pull, when the holder leads only because nobody else has threat yet. An enemy therefore has to qualify for
+-- SAFE_WARMUP seconds in a row, and one you got threat on (status 1-3) stays off for SAFE_AGGRO_MEMORY seconds.
+ns.SAFE_WARMUP = 5
+ns.SAFE_AGGRO_MEMORY = 20
 
 -- Safe target = A and B and C, all at once; anything unreadable counts as "no".
 -- info = { status = UnitThreatSituation of the player (nil = not on the list, false = secret),

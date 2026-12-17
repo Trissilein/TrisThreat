@@ -8,7 +8,8 @@ local normalTints = {} -- unit token -> the threat color UpdateUnit wants (optio
 local safeTints = {}   -- unit token -> the safe enemy's purple, set and removed by RefreshSafe; it wins over normalTints
 local safeArrows, arrowPool = {}, {} -- the safe enemy's Arrows
 local targetArrows = {} -- the target's arrows (same pool of frames)
-local safeSince = {} -- unit token -> GetTime() since it became a safe pick
+local safeSince = {} -- unit token -> GetTime() since it qualified as safe without a break
+local aggroUntil = {} -- unit token -> GetTime() until which it stays off the safe list (you got threat on it)
 local preview       -- element shown on the target while the options window is open
 
 ----------------------------------------------------------------------------------------------------
@@ -709,6 +710,7 @@ end
 
 function ns.RefreshSafe()
     local db = TrisThreatDB
+    local now = GetTime()
     local plates, candidates = {}, {}
     local logging = db and db.debugLog == true
     if logging then
@@ -734,14 +736,17 @@ function ns.RefreshSafe()
                     -- nothing to decide for the safe pick
                 elseif showUnit then
                     local status = readStatus(unit)
+                    if type(status) == "number" and status >= 1 then aggroUntil[unit] = now + ns.SAFE_AGGRO_MEMORY end
+                    local remembered = aggroUntil[unit] ~= nil and aggroUntil[unit] > now
                     local holder = ns.IsSafeStatus(status) and holderOf(unit)
                     local info = holder and safeInfo(unit, status, holder, plate)
-                    if holder then
+                    if holder and not remembered then
                         local safe, leadScore = ns.IsSafeTarget(info)
                         if safe then candidates[unit] = { holder = holder, leadScore = leadScore } end
                     end
                     if logging then
                         local text, sig = describeUnit(unit, status, holder, info)
+                        if remembered then text, sig = text .. " (aggro memory)", sig .. " (aggro memory)" end
                         logChange("u:" .. unit, unit .. " " .. text, unit .. " " .. sig)
                     end
                 elseif logging then
@@ -751,16 +756,23 @@ function ns.RefreshSafe()
             end
         end
     end
-    local picks, now = ns.PickSafe(candidates), GetTime()
-    -- A new pick must hold for 0.3 s before it turns purple (no flicker); losing it is immediate.
+    -- An enemy has to qualify SAFE_WARMUP seconds in a row before it can be picked; losing it is immediate.
     for unit in pairs(safeSince) do
-        if not picks[unit] then safeSince[unit] = nil end
+        if not candidates[unit] then safeSince[unit] = nil end
     end
-    for unit in pairs(picks) do safeSince[unit] = safeSince[unit] or now end
+    local warm = {}
+    for unit, candidate in pairs(candidates) do
+        safeSince[unit] = safeSince[unit] or now
+        if now - safeSince[unit] >= ns.SAFE_WARMUP then warm[unit] = candidate end
+    end
+    local picks = ns.PickSafe(warm)
     for unit, plate in pairs(plates) do
-        local on = unit == testUnit or (safeSince[unit] ~= nil and now - safeSince[unit] >= 0.3)
+        local on = unit == testUnit or picks[unit]
         local tintOn = on and db.safeMark and (unit == testUnit or plate ~= currentTarget)
         setMarks(unit, plate, on, unit == targetUnit, tintOn)
+    end
+    for unit in pairs(aggroUntil) do
+        if not plates[unit] then aggroUntil[unit] = nil end
     end
     for _, registry in ipairs({ safeTints, safeArrows, targetArrows, scaledPlates }) do
         for unit in pairs(registry) do
@@ -888,6 +900,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         safeDirty = true
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         safeTints[arg1] = nil -- release() then gives the bar Blizzard's color back
+        aggroUntil[arg1], safeSince[arg1] = nil, nil
         release(arg1)
         forgetTint(arg1)
         resetPlateScale(arg1)
@@ -902,6 +915,10 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         else
             dirty = true
         end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        wipe(aggroUntil) -- the fight is over: the next pull starts without memory
+        lastRole = ns.GetRole()
+        dirty = true
     elseif event == "PLAYER_TARGET_CHANGED" then
         -- Target border on the badge, and the test element follows the target while the options are open.
         dirty = true
