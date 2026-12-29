@@ -3012,15 +3012,30 @@ do
     _G.C_NamePlate = { GetNamePlateForUnit = function(unit) if unit == "nameplate1" then return soloPlate end end,
         GetNamePlates = function() return { soloPlate } end }
 
-    local cfg = ns.NormalizeDungeon({ priorityColor = { 2, -1, "x" }, where = "bogus", combat = "bogus" })
+    local cfg = ns.NormalizeDungeon({ where = "bogus", combat = "bogus", panelPos = { "TOP" },
+        categories = { { key = "own1", name = " My|r  " }, { key = "priority", color = { 2, -1, "x" } }, { key = "own2" }, "junk", { key = "priority" } },
+        mobs = { ["id:1"] = "own1", ["id:2"] = "gone", ["id:3"] = "none", [4] = "own1" } })
     check("Dungeon Mode: defaults and repair", cfg.enabled == false and cfg.skull and cfg.where == "dungeon" and cfg.combat == "warn"
-        and cfg.priorityColor[1] == 1 and cfg.priorityColor[2] == 0 and cfg.priorityColor[3] == ns.dungeonDefaults.priorityColor[3])
+        and cfg.panel and cfg.panelPos == nil)
+    check("categories: own and changed ones stay, broken ones go, missing built-ins return", #cfg.categories == 1 + #ns.CATEGORIES
+        and cfg.categories[1].name == "Myr" and cfg.categories[2].key == "priority" and cfg.categories[2].color[1] == 1
+        and cfg.categories[2].color[2] == 0 and cfg.categories[2].color[3] == ns.CATEGORIES[1].color[3])
+    check("mob database: only entries of existing categories stay", cfg.mobs["id:1"] == "own1" and cfg.mobs["id:2"] == nil
+        and cfg.mobs["id:3"] == "none" and cfg.mobs[4] == nil)
     db.dungeon = ns.NormalizeDungeon({})
     db.enabled, db.role, db.safeMark, db.targetMark, db.threatScale, db.colorBar = true, "damage", false, false, "absolute", true
     local function is(color) return painted ~= nil and painted[1] == color[1] and painted[2] == color[2] and painted[3] == color[3] end
     local function event(...) rawget(capsuleFrame, "__script_OnEvent")(capsuleFrame, ...) end
     local function fresh() event("NAME_PLATE_UNIT_REMOVED", "nameplate1"); event("NAME_PLATE_UNIT_ADDED", "nameplate1") end
-    local blue, purple = db.dungeon.casterColor, db.dungeon.priorityColor
+    local function colorOf(key) return ns.FindCategory(key).color end
+    local blue, purple, mini = colorOf("caster"), colorOf("priority"), colorOf("miniboss")
+    local oldGUID, oldInfo, oldLevel, oldExists, oldUnitName = _G.UnitGUID, _G.GetInstanceInfo, _G.UnitLevel, _G.UnitExists, _G.UnitName
+    local guid, level = SECRET, 20
+    _G.UnitGUID = function() return guid end
+    _G.UnitLevel = function() return level end
+    _G.UnitName = function() return SECRET end
+    _G.UnitExists = function() return true end
+    _G.GetInstanceInfo = function() return "Deadmines", place, 1, "", 5, 0, false, 36 end
 
     local watcher -- the frame that hears nameplate1's casts
     _G.CreateFrame = function(...)
@@ -3043,7 +3058,7 @@ do
     rawget(watcher, "__script_OnEvent")(watcher, "UNIT_SPELLCAST_START", SECRET); check("seen casting: blue", is(blue))
     fresh(); check("a reused nameplate token forgets the cast", painted == nil)
     power, maxMana = 0, 0; fresh(); check("no power at all is not mana", painted == nil)
-    maxMana, rank = 500, "rareelite"; fresh(); check("a rare is purple, also with mana", is(purple))
+    maxMana, rank = 500, "rareelite"; fresh(); check("a rare is a mini-boss, also with mana", is(mini))
     rank = "elite"
 
     status = 0; fresh(); check("in a fight without a threat problem the type color stays", is(blue))
@@ -3075,6 +3090,58 @@ do
     ns.RefreshAll()
     check("a secret marker goes through the curve untouched", overlayAlpha == answer and #points == 3 and points[2][2] == 0 and points[3][1] == 8)
     marker = SECRET; ns.RefreshAll(); check("a marker the curve refuses stays invisible", overlayAlpha == 0)
+    marker = nil
+    -- The mob database, first with a hidden identity (dungeon), then with a readable one.
+    local plateFor, oldPreview = _G.C_NamePlate.GetNamePlateForUnit, ns.ShowPreview
+    ns.ShowPreview = function() end -- stub frames always count as shown: the settings preview would repaint the target
+    _G.C_NamePlate.GetNamePlateForUnit = function(unit) if unit == "target" then return soloPlate end return plateFor(unit) end
+    fresh(); check("before: automatic caster", is(blue))
+    check("a hidden enemy is stored by its profile", ns.AssignMob("target", "frontal") and db.dungeon.mobs["like:36:20:elite:0"] == "frontal")
+    ns.RefreshAll(); check("your choice wins over the automatic one", is(colorOf("frontal")))
+    fresh(); check("the next enemy with this profile gets the color as well", is(colorOf("frontal")))
+    level = 21; fresh(); check("another level is another profile", is(blue)); level = 20
+    ns.AssignMob("target", "none"); fresh(); check("Normal color: never colored", painted == nil)
+    ns.AssignMob("target", nil); fresh(); check("Automatic: the choice is forgotten", is(blue) and next(db.dungeon.mobs) == nil)
+    place, db.dungeon.where = "none", "everywhere"
+    check("outside a hidden enemy has no key", ns.MobKey("target") == nil and ns.AssignMob("target", "trash") == false)
+    guid = "Creature-0-1-0-1-594-00001"
+    fresh(); ns.AssignMob("target", "trash"); ns.RefreshAll()
+    check("a readable enemy is stored by its id", db.dungeon.mobs["id:594"] == "trash" and is(colorOf("trash")))
+    guid = SECRET; ns.RefreshAll(); check("the id turns secret in the fight: the color stays", is(colorOf("trash")))
+    fresh(); check("the next enemy on that nameplate does not inherit it", is(blue))
+    guid = "Creature-0-1-0-1-594-00001"
+
+    -- Categories and the panel
+    local own = ns.AddCategory("Healer|cff")
+    check("a new category", own and own.name == "Healercff" and ns.FindCategory(own.key) == own)
+    ns.AssignMob("target", own.key)
+    ns.RenameCategory(own.key, "  "); check("an own category keeps its name when emptied", own.name == "Healercff")
+    ns.RenameCategory("caster", "Mage"); check("a built-in category can be renamed", ns.CategoryName(ns.FindCategory("caster")) == "Mage")
+    ns.RenameCategory("caster", ""); check("and gets its own name back", ns.CategoryName(ns.FindCategory("caster")) == "Caster")
+    check("the panel shows where Dungeon Mode is active", ns.MobPanelWanted())
+    ns.RefreshMobPanel()
+    local line
+    for _, f in ipairs(createdFrames) do if rawget(f, "category") == own then line = f end end
+    check("the panel has a line for the new category", line ~= nil)
+    rawget(line, "__script_OnClick")(line, "LeftButton")
+    check("clicking a category assigns the target", db.dungeon.mobs["id:594"] == own.key)
+    local oldPicker, picked = _G.ColorPickerFrame, nil
+    _G.ColorPickerFrame = { SetupColorPickerAndShow = function(_, info) picked = info end, GetColorRGB = function() return 0.1, 0.2, 0.3 end }
+    rawget(line.swatch, "__script_OnClick")(line.swatch)
+    picked.swatchFunc(); check("a new color shows at once", own.color[2] == 0.2 and is(own.color))
+    picked.cancelFunc(); check("cancel brings the old color back", own.color[2] == 1)
+    _G.ColorPickerFrame = oldPicker
+    check("deleting a category frees its enemies", ns.DeleteCategory(own.key) and db.dungeon.mobs["id:594"] == nil and not ns.DeleteCategory("caster"))
+    ns.RefreshMobPanel()
+    while ns.AddCategory("More") do end
+    check("the number of categories is limited", #db.dungeon.categories == ns.MAX_CATEGORIES)
+    ns.RefreshMobPanel()
+    db.dungeon.panel = false; check("panel switched off", not ns.MobPanelWanted()); ns.RefreshMobPanel()
+    db.dungeon = ns.NormalizeDungeon({ enabled = true })
+    guid, place = SECRET, "party"
+    fresh()
+    _G.UnitGUID, _G.GetInstanceInfo, _G.UnitLevel, _G.UnitExists, _G.UnitName = oldGUID, oldInfo, oldLevel, oldExists, oldUnitName
+    ns.ShowPreview, _G.C_NamePlate.GetNamePlateForUnit = oldPreview, plateFor
     -- The diagnostic log writes by itself, once per kind of enemy, and never touches a secret value.
     local oldLog, oldExists, oldInfo, oldGUID, oldName = db.debugLog, _G.UnitExists, _G.GetInstanceInfo, _G.UnitGUID, _G.UnitName
     _G.UnitExists = function() return true end

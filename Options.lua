@@ -34,6 +34,8 @@ local function stylePanel(panel, r, g, b)
     end
 end
 
+ns.StylePanel = stylePanel
+
 local function label(parent, text, template)
     local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlight")
     fs:SetText(L[text] or text)
@@ -80,11 +82,10 @@ local TIPS = {
     ["Mode"] = "Sorted re-orders rows live. Interactive: click a row to target; the order freezes in combat.",
     ["Visibility"] = "Shows the list always, only in combat, or never.",
     ["Test mode"] = "Fills the list with demo rows. Ends when combat starts.",
-    ["Dungeon Mode"] = "Colors enemies by type: priority targets and casters. Blizzard nameplates only.",
-    ["Active in"] = "Where the type colors apply.",
-    ["In a fight"] = "What a priority target or caster shows once you have threat on it.",
-    ["Priority color"] = "Health bar color of rare and lieutenant enemies, and of the skull.",
-    ["Caster color"] = "Health bar color of enemies that have mana or were seen casting.",
+    ["Dungeon Mode"] = "Colors enemies by category: priority, caster and your own. Blizzard nameplates only.",
+    ["Active in"] = "Where the category colors apply.",
+    ["In a fight"] = "What an enemy with a category shows once you have threat on it.",
+    ["Category panel"] = "A small window to put your target into a category. Shows where Dungeon Mode is active and while the settings are open.",
     ["Skull is priority"] = "The enemy your group marks with the skull gets the priority color.",
     ["Appearance…"] = "Opens the list's look: style, size, colors and icons.",
 }
@@ -108,8 +109,29 @@ local function addTooltip(widget, text, note)
     ns.AddTooltip(widget, text, TIPS[text], note)
 end
 
+-- Opens the color picker on color; apply(r, g, b) runs on every change and gets the old color back on cancel.
+function ns.PickColor(color, apply)
+    local picker = ColorPickerFrame
+    if not picker then return end
+    local previous = { color[1], color[2], color[3] }
+    local function restore() apply(previous[1], previous[2], previous[3]) end
+    if picker.SetupColorPickerAndShow then
+        picker:SetupColorPickerAndShow({
+            r = previous[1], g = previous[2], b = previous[3], hasOpacity = false,
+            swatchFunc = function() apply(picker:GetColorRGB()) end,
+            cancelFunc = restore,
+        })
+    else
+        picker.func = function() apply(picker:GetColorRGB()) end
+        picker.cancelFunc = restore
+        picker:SetColorRGB(previous[1], previous[2], previous[3])
+        picker:Show()
+    end
+end
+
 local function onLayoutChanged()
     ns.ApplyLayout()
+    ns.RefreshMobPanel()
     if ns.RefreshOptions then ns.RefreshOptions() end
 end
 
@@ -891,32 +913,12 @@ local function build()
         button.swatch:SetPoint("LEFT", button, "LEFT", 5, 0)
         addTooltip(button, tip)
         button:SetScript("OnClick", function()
-            local picker = ColorPickerFrame
-            if not picker then return end
-            local color = get()
-            local previous = { color[1], color[2], color[3] }
-            local function apply(r, g, b)
+            ns.PickColor(get(), function(r, g, b)
                 set(r, g, b)
                 button.swatch:SetVertexColor(r, g, b, 1)
                 ns.RefreshAll()
                 ns.RefreshMock()
-            end
-            local function restore(old)
-                if old then apply(old.r or old[1], old.g or old[2], old.b or old[3]) end
-            end
-            if picker.SetupColorPickerAndShow then
-                picker:SetupColorPickerAndShow({
-                    r = previous[1], g = previous[2], b = previous[3], hasOpacity = false,
-                    swatchFunc = function() local r, g, b = picker:GetColorRGB(); apply(r, g, b) end,
-                    cancelFunc = restore,
-                })
-            else
-                picker.func = function() apply(picker:GetColorRGB()) end
-                picker.cancelFunc = restore
-                picker.previousValues = { previous[1], previous[2], previous[3] }
-                picker:SetColorRGB(previous[1], previous[2], previous[3])
-                picker:Show()
-            end
+            end)
         end)
         controls[#controls + 1] = function()
             local color = get()
@@ -976,25 +978,19 @@ local function build()
     controls[#controls + 1] = ns.RefreshManaGoOptions
 
     -- Dungeon Mode: type colors on the health bars (Dungeon.lua).
-    local dungeonBox = section("dungeon", "Dungeon Mode", 140, { key = { "dungeon", "enabled" }, tip = "Dungeon Mode", after = onLayoutChanged })
+    local dungeonBox = section("dungeon", "Dungeon Mode", 118, { key = { "dungeon", "enabled" }, tip = "Dungeon Mode", after = onLayoutChanged })
     dropdown(dungeonBox, "Active in", COL1, -4, { "dungeon", "where" }, {
         { value = "dungeon", text = "Dungeons" }, { value = "instance", text = "Dungeons and raids" },
         { value = "everywhere", text = "Everywhere" },
     }, nil, nil, 84)
     dropdown(dungeonBox, "In a fight", COL2, -4, { "dungeon", "combat" }, {
         { value = "warn", text = "Threat color on danger" }, { value = "threat", text = "Threat color" },
-        { value = "kind", text = "Type color" },
+        { value = "kind", text = "Category color" },
     }, nil, nil, 84)
-    local function mobColor(caption, x, field)
-        local button = colorButton(dungeonBox, caption, x, -38, caption, function() return TrisThreatDB.dungeon[field] end,
-            function(r, g, b) TrisThreatDB.dungeon[field] = { r, g, b } end)
-        button:SetWidth(150)
-    end
-    mobColor("Priority color", COL1, "priorityColor")
-    mobColor("Caster color", COL2, "casterColor")
-    checkbox(dungeonBox, "Skull is priority", COL1, -70, { "dungeon", "skull" }, onLayoutChanged)
-    local dungeonNote = label(dungeonBox, "All other enemies look as they do without it. The safe enemy's purple bar is off while Dungeon Mode is active, so purple always means priority.", "GameFontNormalSmall")
-    dungeonNote:SetPoint("TOPLEFT", dungeonBox, "TOPLEFT", COL1 + 2, -98)
+    checkbox(dungeonBox, "Skull is priority", COL1, -38, { "dungeon", "skull" }, onLayoutChanged)
+    checkbox(dungeonBox, "Category panel", COL2, -38, { "dungeon", "panel" }, function() ns.RefreshMobPanel() end)
+    local dungeonNote = label(dungeonBox, "All other enemies look as they do without it. The safe enemy's purple bar is off while Dungeon Mode is active, so it is not mistaken for a category. Colors and names are edited in the panel.", "GameFontNormalSmall")
+    dungeonNote:SetPoint("TOPLEFT", dungeonBox, "TOPLEFT", COL1 + 2, -68)
     dungeonNote:SetWidth(WIDTH - 2 * COL1)
     dungeonNote:SetJustifyH("LEFT")
 
@@ -1092,6 +1088,7 @@ local function build()
         mock.stopDrag()
         ns.HidePreview()
         ns.RefreshThreatList()
+        ns.RefreshMobPanel()
         if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles hide again
     end)
     frame:SetScript("OnShow", function()
@@ -1102,6 +1099,7 @@ local function build()
         ns.RefreshMock()
         if hasNameplatePreview() then ns.ShowPreview() end
         ns.RefreshThreatList()
+        ns.RefreshMobPanel()
         if ns.RefreshManaGo then ns.RefreshManaGo() end -- "In combat" bubbles show while the settings are open
     end)
 end
