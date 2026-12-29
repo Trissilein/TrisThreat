@@ -5,7 +5,7 @@
 ### Added
 
 - **Dungeon Mode** (own section in the settings, off by default): the health bar shows what an enemy is. Purple: priority target (rare and lieutenant enemies, and whoever carries the skull marker). Blue: caster (has mana, or was seen casting). Both colors can be picked. In a fight the type color gives way to the threat color only when your threat is a problem; this can be changed to always or never. It works in dungeons, on request also in raids or everywhere. While it is active the safe enemy's purple bar is off.
-- `/trist mobs` lists what the game reveals about each visible enemy and the type it got.
+- The diagnostic log (`/trist log`) records by itself what the game reveals about the enemies you meet.
 - ManaGo: dragging a bubble takes the bubbles to its right along and drops them on a snap grid. Hold Alt to place freely.
 
 ## 0.4.2

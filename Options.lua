@@ -1223,6 +1223,5 @@ SlashCmdList["TRISTHREAT"] = function(message)
     if msg:match("^%s*log") then toggleLog(); return end
     if msg:match("^%s*dump") then dumpNameplate(); return end
     if msg:match("^%s*safe") then ns.SafeReport(); return end
-    if msg:match("^%s*mobs") then ns.MobReport(); return end
     ns.ToggleOptions()
 end

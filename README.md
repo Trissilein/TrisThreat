@@ -22,7 +22,6 @@ Open the settings with `/trist`. The Titan Panel entry shows the current mode.
 | `/trist` | Open the settings. |
 | `/trist log` | Turn the diagnostic log on or off (off by default). |
 | `/trist safe` | Explain the safe enemy decision per nameplate. |
-| `/trist mobs` | Show what Dungeon Mode knows about each visible enemy. |
 | `/trist dump` | Write the frame tree of your target's nameplate to the dump log (saved only while `/trist log` is on). |
 
 ## Known limits

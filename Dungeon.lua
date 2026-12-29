@@ -72,6 +72,11 @@ function ns.WatchCasts(unit, onFirstCast)
     f:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", unit)
 end
 
+-- "Creature-0-<server>-<map>-<zone>-<npc id>-<spawn>" -> npc id
+function ns.NpcFromGUID(guid)
+    return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
+end
+
 function ns.ForgetMob(unit) casters[unit] = nil end -- the token is reused for the next enemy
 
 -- "priority" | "caster" | nil
@@ -119,28 +124,57 @@ function ns.SkullAlpha(unit)
     return 0
 end
 
--- "/trist mobs": what the game reveals about every visible enemy and which type it got. Chat, and the "mobs" log stream.
-function ns.MobReport()
-    local function show(fn, ...)
-        if type(fn) ~= "function" then return "n/a" end
-        local ok, value = pcall(fn, ...)
-        if not ok then return "error" end
-        return issecretvalue(value) and "secret" or tostring(value)
-    end
-    local function out(text)
-        print("|cff8bd3ffTrisThreat|r " .. text)
-        if ns.Log then ns.Log.Add("mobs", text) end
-    end
-    local _, place = IsInInstance()
-    out("Dungeon Mode active=" .. tostring(ns.DungeonActive()) .. ", place=" .. tostring(place))
-    for _, plate in ipairs(C_NamePlate.GetNamePlates() or {}) do
-        local unit = plate.namePlateUnitToken
-        if unit and not issecretvalue(unit) and read(UnitCanAttack, "player", unit) ~= false then
-            out(unit .. ": rank=" .. show(UnitClassification, unit) .. ", level=" .. show(UnitLevel, unit)
-                .. ", lieutenant=" .. show(UnitIsLieutenant, unit) .. ", boss=" .. show(UnitIsBossMob, unit)
-                .. ", power=" .. show(UnitPowerType, unit) .. ", maxMana=" .. show(UnitPowerMax, unit, MANA)
-                .. ", id=" .. show(UnitGUID, unit) .. ", marker=" .. show(GetRaidTargetIndex, unit)
-                .. ", seenCasting=" .. tostring(casters[unit] == true) .. " -> " .. tostring(ns.MobKind(unit) or "normal"))
-        end
-    end
+----------------------------------------------------------------------------------------------------
+-- Diagnostic log (stream "mobs", only while the log is on): writes by itself what the game reveals about the enemies met.
+-- It answers two questions: can an enemy ever be identified (nameplate, target, mouseover, tooltip, corpse), and how well
+-- do level, rank and power type tell the enemies of one dungeon apart.
+----------------------------------------------------------------------------------------------------
+
+if ns.Log then ns.Log.SetCap("mobs", 1500) end
+
+local function show(fn, ...)
+    if type(fn) ~= "function" then return "n/a" end
+    local ok, value = pcall(fn, ...)
+    if not ok then return "error" end
+    if issecretvalue(value) then return "secret" end
+    return tostring(value)
 end
+
+local function plateName(unit)
+    return C_NamePlate.GetNamePlateForUnit(unit).UnitFrame.name:GetText()
+end
+local function tooltipName(unit)
+    return C_TooltipInfo.GetUnit(unit).lines[1].leftText
+end
+
+local logged = {} -- one line per kind of enemy, place and situation
+function ns.LogMob(source, unit)
+    if not (TrisThreatDB and TrisThreatDB.debugLog) or read(UnitExists, unit) ~= true then return end
+    if read(UnitIsPlayer, unit) or read(UnitCanAttack, "player", unit) == false then return end
+    local _, kind, _, _, _, _, _, map = GetInstanceInfo()
+    local situation = source .. " place=" .. tostring(kind) .. "/" .. tostring(map)
+        .. " combat=" .. tostring(InCombatLockdown()) .. " dead=" .. show(UnitIsDead, unit)
+    local guid, name, plate, tip = show(UnitGUID, unit), show(UnitName, unit), show(plateName, unit), show(tooltipName, unit)
+    local identity = " id=" .. tostring(ns.NpcFromGUID(guid) or guid) .. " name=" .. name .. " plateText=" .. plate .. " tooltip=" .. tip
+        .. " restricted=" .. show(C_Secrets and C_Secrets.ShouldUnitIdentityBeSecret, unit)
+    local traits = " level=" .. show(UnitLevel, unit) .. " rank=" .. show(UnitClassification, unit)
+        .. " power=" .. show(UnitPowerType, unit) .. " maxMana=" .. show(UnitPowerMax, unit, MANA)
+        .. " lieutenant=" .. show(UnitIsLieutenant, unit) .. " boss=" .. show(UnitIsBossMob, unit)
+        .. " type=" .. show(UnitCreatureType, unit) .. " casts=" .. tostring(casters[unit] == true)
+        .. " -> " .. tostring(ns.MobKind(unit) or "normal")
+    -- Outside, where every enemy differs, one line per level of access is enough.
+    local key = situation .. (kind == "none" and tostring(name == "secret") .. tostring(tip == "secret") or identity .. traits)
+    if logged[key] then return end
+    logged[key] = true
+    ns.DebugLog("mobs", situation .. identity .. traits)
+end
+
+local listener = CreateFrame("Frame")
+for event, unit in pairs({ UPDATE_MOUSEOVER_UNIT = "mouseover", PLAYER_TARGET_CHANGED = "target", NAME_PLATE_UNIT_ADDED = false }) do
+    pcall(listener.RegisterEvent, listener, event)
+    listener[event] = unit
+end
+listener:SetScript("OnEvent", function(self, event, token)
+    local unit = self[event] or token
+    ns.LogMob(event == "NAME_PLATE_UNIT_ADDED" and "plate" or unit, unit)
+end)

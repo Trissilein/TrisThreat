@@ -3075,8 +3075,26 @@ do
     ns.RefreshAll()
     check("a secret marker goes through the curve untouched", overlayAlpha == answer and #points == 3 and points[2][2] == 0 and points[3][1] == 8)
     marker = SECRET; ns.RefreshAll(); check("a marker the curve refuses stays invisible", overlayAlpha == 0)
-    ns.MobReport()
-    check("/trist mobs works with secret answers", true)
+    -- The diagnostic log writes by itself, once per kind of enemy, and never touches a secret value.
+    local oldLog, oldExists, oldInfo, oldGUID, oldName = db.debugLog, _G.UnitExists, _G.GetInstanceInfo, _G.UnitGUID, _G.UnitName
+    _G.UnitExists = function() return true end
+    _G.GetInstanceInfo = function() return "Deadmines", "party", 1, "", 5, 0, false, 36 end
+    _G.UnitGUID = function() return SECRET end
+    _G.UnitName = function() return SECRET end
+    ns.Log.Clear("mobs"); db.debugLog = false
+    ns.LogMob("target", "target"); check("log off: nothing about enemies", #ns.Log.List("mobs") == 0)
+    db.debugLog = true
+    ns.LogMob("target", "target"); ns.LogMob("target", "target")
+    local lines = ns.Log.List("mobs")
+    check("log on: one line per kind of enemy", #lines == 1)
+    check("the line says what is secret", lines[1].s:find("place=party/36", 1, true) and lines[1].s:find("id=secret name=secret", 1, true) ~= nil, lines[1].s)
+    _G.UnitGUID = function() return "Creature-0-1-36-1-594-00001" end
+    _G.UnitName = function() return "Henchman" end
+    ns.LogMob("mouseover", "mouseover")
+    lines = ns.Log.List("mobs")
+    check("a readable enemy is logged with its id", #lines == 2 and lines[2].s:find("id=594 name=Henchman", 1, true) ~= nil)
+    ns.Log.Clear("mobs")
+    db.debugLog, _G.UnitExists, _G.GetInstanceInfo, _G.UnitGUID, _G.UnitName = oldLog, oldExists, oldInfo, oldGUID, oldName
 
     db.dungeon.enabled = false; ns.RefreshAll()
     check("switching Dungeon Mode off clears color and overlay", painted == nil and overlayAlpha == 0)
