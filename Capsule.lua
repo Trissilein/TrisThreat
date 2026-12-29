@@ -369,7 +369,7 @@ local function syncSkull(unit, plate)
         overlay:SetAllPoints(fill)
         parts.bar.trisThreatSkull = overlay
         local atlas = fill.GetAtlas and fill:GetAtlas()
-        if atlas and not issecretvalue(atlas) then overlay:SetAtlas(atlas) else overlay:SetTexture("Interface\\Buttons\\WHITE8X8") end
+        if not issecretvalue(atlas) and atlas then overlay:SetAtlas(atlas) else overlay:SetTexture("Interface\\Buttons\\WHITE8X8") end
     end
     local color = db.dungeon.priorityColor
     overlay:SetVertexColor(color[1], color[2], color[3], 1)
@@ -929,7 +929,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             "UNIT_THREAT_LIST_UPDATE", "UNIT_THREAT_SITUATION_UPDATE", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED",
             "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED", "UPDATE_SHAPESHIFT_FORM", "PLAYER_EQUIPMENT_CHANGED",
             "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_TARGET_CHANGED",
-            "RAID_TARGET_UPDATE", "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START" }) do
+            "RAID_TARGET_UPDATE" }) do
             pcall(self.RegisterEvent, self, name)
         end
         self:RegisterUnitEvent("UNIT_AURA", "player")
@@ -946,19 +946,18 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         end)
     elseif event == "NAME_PLATE_UNIT_ADDED" then
         updateKind(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
+        ns.WatchCasts(arg1, function(unit) updateKind(unit, C_NamePlate.GetNamePlateForUnit(unit)) end)
         if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true
         else ns.UpdateUnit(arg1) end
         syncSkull(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
         safeDirty = true
-    elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
-        if type(arg1) == "string" and not issecretvalue(arg1) and arg1:find("^nameplate") and ns.DungeonActive()
-            and ns.SawCast(arg1) then
-            updateKind(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
-        end
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         safeTints[arg1] = nil -- release() then gives the bar Blizzard's color back
         aggroUntil[arg1], safeSince[arg1] = nil, nil
+        kindTints[arg1], threats[arg1] = nil, nil
         release(arg1)
+        local plate = tints[arg1] and C_NamePlate.GetNamePlateForUnit(arg1)
+        if plate then clearTint(arg1, getParts(plate)) end -- a type color without a threat element: release() had nothing to restore
         forgetTint(arg1)
         resetPlateScale(arg1)
         if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true end
@@ -971,6 +970,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
                 ns.UpdateUnit(arg1)
                 syncSkull(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
             end
+            updateKind(arg1, C_NamePlate.GetNamePlateForUnit(arg1)) -- it may have died
             safeDirty = true
         else
             dirty = true

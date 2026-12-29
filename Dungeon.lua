@@ -41,7 +41,7 @@ end
 -- Whether the type colors apply where the player is now.
 function ns.DungeonActive()
     local db = TrisThreatDB
-    local cfg = db and db.enabled and db.dungeon
+    local cfg = db and db.dungeon
     if not (cfg and cfg.enabled) then return false end
     if cfg.where == "everywhere" then return true end
     local _, kind = IsInInstance()
@@ -57,10 +57,19 @@ end
 
 local casters = {} -- unit token -> true: seen casting, for casters without a mana bar
 
-function ns.SawCast(unit)
-    if casters[unit] then return false end
-    casters[unit] = true
-    return true
+-- The cast events may keep secret whose cast it is, so every nameplate token gets its own frame that hears only that unit.
+local watchers = {}
+function ns.WatchCasts(unit, onFirstCast)
+    if watchers[unit] then return end
+    local f = CreateFrame("Frame")
+    watchers[unit] = f
+    f:SetScript("OnEvent", function()
+        if casters[unit] or not ns.DungeonActive() then return end
+        casters[unit] = true
+        onFirstCast(unit)
+    end)
+    f:RegisterUnitEvent("UNIT_SPELLCAST_START", unit)
+    f:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", unit)
 end
 
 function ns.ForgetMob(unit) casters[unit] = nil end -- the token is reused for the next enemy
@@ -70,7 +79,7 @@ function ns.MobKind(unit)
     if read(UnitIsPlayer, unit) then return nil end
     if PRIORITY_RANK[read(UnitClassification, unit) or ""] or read(UnitIsLieutenant, unit) == true then return "priority" end
     if casters[unit] then return "caster" end
-    -- An enemy without any power also reports mana as its type; the maximum tells them apart where it is readable.
+    -- Melee creatures report rage or energy. A readable maximum of 0 rules out one without any power; a secret one does not.
     if read(UnitPowerType, unit) == MANA and read(UnitPowerMax, unit, MANA) ~= 0 then return "caster" end
     return nil
 end
@@ -106,7 +115,8 @@ function ns.SkullAlpha(unit)
     end
     if not skullCurve then return 0 end
     local fine, alpha = pcall(skullCurve.Evaluate, skullCurve, index) -- no marker at all: Evaluate refuses it
-    return fine and alpha or 0
+    if fine then return alpha end -- secret: no truth test on it
+    return 0
 end
 
 -- "/trist mobs": what the game reveals about every visible enemy and which type it got. Chat, and the "mobs" log stream.

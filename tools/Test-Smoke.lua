@@ -2983,7 +2983,8 @@ end
 do
     local db = TrisThreatDB
     local names = { "UnitPowerType", "UnitPowerMax", "UnitClassification", "UnitIsPlayer", "UnitIsLieutenant", "UnitThreatSituation",
-        "UnitCanAttack", "GetRaidTargetIndex", "IsInInstance", "issecretvalue", "C_NamePlate", "CompactUnitFrame_UpdateHealthColor" }
+        "UnitCanAttack", "GetRaidTargetIndex", "IsInInstance", "C_NamePlate", "CompactUnitFrame_UpdateHealthColor",
+        "UnitIsDead", "C_CurveUtil", "CreateFrame" }
     local old = {}
     for _, name in ipairs(names) do old[name] = _G[name] end
     local oldRole, oldSafe, oldTarget, oldScale, oldColorBar, oldGetTexture = db.role, db.safeMark, db.targetMark, db.threatScale, db.colorBar, rawget(bar, "GetStatusBarTexture")
@@ -3018,9 +3019,16 @@ do
     db.enabled, db.role, db.safeMark, db.targetMark, db.threatScale, db.colorBar = true, "damage", false, false, "absolute", true
     local function is(color) return painted ~= nil and painted[1] == color[1] and painted[2] == color[2] and painted[3] == color[3] end
     local function event(...) rawget(capsuleFrame, "__script_OnEvent")(capsuleFrame, ...) end
-    local function fresh() event("NAME_PLATE_UNIT_REMOVED", "nameplate1"); painted = nil; event("NAME_PLATE_UNIT_ADDED", "nameplate1") end
+    local function fresh() event("NAME_PLATE_UNIT_REMOVED", "nameplate1"); event("NAME_PLATE_UNIT_ADDED", "nameplate1") end
     local blue, purple = db.dungeon.casterColor, db.dungeon.priorityColor
 
+    local watcher -- the frame that hears nameplate1's casts
+    _G.CreateFrame = function(...)
+        local f = old.CreateFrame(...)
+        f.RegisterUnitEvent = function(self, name, unit) if name == "UNIT_SPELLCAST_START" and unit == "nameplate1" then watcher = self end end
+        return f
+    end
+    painted = nil
     fresh(); check("Dungeon Mode off: no type color", painted == nil)
     db.dungeon.enabled = true
     fresh(); check("a caster is blue before the fight, without a threat element", is(blue))
@@ -3030,8 +3038,9 @@ do
     db.dungeon.where = "instance"; ns.RefreshAll(); check("Dungeons and raids: also in raids", is(blue))
     place = "party"
 
+    event("NAME_PLATE_UNIT_REMOVED", "nameplate1"); check("a removed nameplate gives its bar back", painted == nil)
     power = 1; fresh(); check("no mana: normal colors", painted == nil)
-    event("UNIT_SPELLCAST_START", "nameplate1"); check("seen casting: blue", is(blue))
+    rawget(watcher, "__script_OnEvent")(watcher, "UNIT_SPELLCAST_START", SECRET); check("seen casting: blue", is(blue))
     fresh(); check("a reused nameplate token forgets the cast", painted == nil)
     power, maxMana = 0, 0; fresh(); check("no power at all is not mana", painted == nil)
     maxMana, rank = 500, "rareelite"; fresh(); check("a rare is purple, also with mana", is(purple))
@@ -3043,6 +3052,12 @@ do
     db.dungeon.combat = "threat"; fresh(); check("rule Threat color: always the threat color in a fight", not is(blue))
     status = 3; db.dungeon.combat = "kind"; fresh(); check("rule Type color: never the threat color", is(blue))
     db.dungeon.combat, status = "warn", nil
+    _G.UnitIsDead = function() return true end
+    event("UNIT_THREAT_LIST_UPDATE", "nameplate1"); check("a dead enemy loses its type color", painted == nil)
+    _G.UnitIsDead = old.UnitIsDead
+    db.enabled = false; fresh(); check("threat bar off: Dungeon Mode still works", is(blue))
+    db.enabled = true
+    maxMana = SECRET; fresh(); check("mana type with a secret maximum is a caster", is(blue))
     fresh(); check("out of the threat list: type color", is(blue))
 
     marker = 8; ns.RefreshAll(); check("the skull shows the priority overlay", overlayAlpha == 1)
@@ -3051,10 +3066,15 @@ do
     db.dungeon.skull = true
     status = 3; ns.RefreshAll(); check("a threat problem also beats the skull", overlayAlpha == 0)
     status = nil
-    local hidden = { n = 1 } -- the client's answer in dungeons
-    _G.issecretvalue = function(v) return v == hidden end
-    marker = hidden
-    check("a secret marker without a usable curve stays invisible", type(ns.SkullAlpha("nameplate1")) == "number")
+    marker = setmetatable({ n = 8 }, SECRET_NUMBER) -- the client's answer in dungeons
+    local points, answer = {}, setmetatable({ n = 1 }, SECRET_NUMBER)
+    _G.C_CurveUtil = { CreateCurve = function()
+        return { SetType = function() end, AddPoint = function(_, x, y) points[#points + 1] = { x, y } end,
+            Evaluate = function(_, x) if x == nil or x == SECRET then error("refused") end return answer end }
+    end }
+    ns.RefreshAll()
+    check("a secret marker goes through the curve untouched", overlayAlpha == answer and #points == 3 and points[2][2] == 0 and points[3][1] == 8)
+    marker = SECRET; ns.RefreshAll(); check("a marker the curve refuses stays invisible", overlayAlpha == 0)
     ns.MobReport()
     check("/trist mobs works with secret answers", true)
 
