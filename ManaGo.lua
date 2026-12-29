@@ -3,7 +3,7 @@ local unpack = unpack or table.unpack
 local secret = issecretvalue or function() return false end
 
 local ART = "Interface\\AddOns\\TrisThreat\\Assets\\"
-local BUBBLE, BAR_LONG, BAR_THICK, NAME_WIDTH = 48, 72, 9, 110
+local BUBBLE, BAR_WIDTH, BAR_HEIGHT, BAR_THICK, NAME_WIDTH = 48, 38, 72, 9, 110
 local STEP, MAX_LIGHTS, MAX_VIEW = 64, 20, 40
 local SIDES = { top = true, right = true, bottom = true, left = true }
 local NEXT_SIDE = { top = "right", right = "bottom", bottom = "left", left = "top" }
@@ -348,7 +348,7 @@ function ns.NormalizeManaGo(cfg)
     local lights = type(cfg.lights) == "table" and cfg.lights or {}
     local kept = {}
     for _, light in ipairs(lights) do
-        if type(light) == "table" and #kept < MAX_LIGHTS then
+        if type(light) == "table" and (#kept < MAX_LIGHTS or (light.auto == true and #kept < MAX_VIEW)) then
             kept[#kept + 1] = normalizeLight(light)
         end
     end
@@ -563,7 +563,7 @@ function ns.CreateManaGoWidget(parent)
     layer("ManaGoRing.tga", "OVERLAY", 0)
 
     local box = CreateFrame("Frame", nil, f)
-    box:SetSize(BAR_LONG, BAR_THICK)
+    box:SetSize(BAR_WIDTH, BAR_THICK)
     f.barBox = box
     f.track = box:CreateTexture(nil, "BACKGROUND")
     f.track:SetAllPoints()
@@ -649,13 +649,13 @@ local function orient(f, vertical)
     if f.vertical == vertical then return end
     f.vertical = vertical
     local suffix = vertical and "V" or ""
-    f.barBox:SetSize(vertical and BAR_THICK or BAR_LONG, vertical and BAR_LONG or BAR_THICK)
+    f.barBox:SetSize(vertical and BAR_THICK or BAR_WIDTH, vertical and BAR_HEIGHT or BAR_THICK)
     f.track:SetTexture(ART .. "ManaGoBarTrack" .. suffix .. ".tga")
     f.sheen:SetTexture(ART .. "ManaGoBarGloss" .. suffix .. ".tga")
     f.bar:SetOrientation(vertical and "VERTICAL" or "HORIZONTAL")
     f.bar:SetStatusBarTexture(ART .. "ManaGoBarFill" .. suffix .. ".tga")
     f.bar:SetStatusBarColor(unpack(ns.MANAGO_BAR_COLOR))
-    local span = (BAR_LONG - 2) / 3
+    local span = ((vertical and BAR_HEIGHT or BAR_WIDTH) - 2) / 3
     for i = 1, 4 do
         local t = f.cuts[i]
         local at = span * math.ceil(i / 2) + (i % 2 == 0 and 1 or 0) - 0.5
@@ -1234,6 +1234,162 @@ function ns.CallOOM(name, percent, picked)
     return true
 end
 
+-- The guide follows the drop cell. The actual row stays attached to the cursor.
+local guide
+local function showGrid(x, y, w, h, width)
+    if not guide then
+        guide = CreateFrame("Frame", nil, UIParent)
+        guide:EnableMouse(false)
+        guide.lines = {}
+        for i = 1, 8 do
+            local line = guide:CreateTexture(nil, "BACKGROUND")
+            line:SetColorTexture(1, 0.82, 0.35, (i == 1 or i == 4 or i == 5 or i == 8) and 0.22 or 0.75)
+            guide.lines[i] = line
+        end
+    end
+    if guide.x ~= x or guide.y ~= y or guide.w ~= w or guide.h ~= h or guide.width ~= width then
+        guide.x, guide.y, guide.w, guide.h, guide.width = x, y, w, h, width
+        guide:ClearAllPoints()
+        guide:SetPoint("CENTER", UIParent, "CENTER", x + width / 2, y)
+        guide:SetSize(3 * w + width, 3 * h)
+        for i = 1, 4 do
+            local v, horizontal = guide.lines[i], guide.lines[i + 4]
+            v:SetSize(1, 3 * h)
+            v:SetPoint("LEFT", guide, "LEFT", (i - 1) * w + (i > 2 and width or 0), 0)
+            horizontal:SetSize(3 * w + width, 1)
+            horizontal:SetPoint("BOTTOM", guide, "BOTTOM", 0, (i - 1) * h)
+        end
+    end
+    guide:Show()
+end
+
+local function updateGrid(f)
+    local x, y = offsetOf(f)
+    if not x or IsAltKeyDown() then
+        if guide then guide:Hide() end
+        return x, y
+    end
+    local grid = f.grid
+    local nearest, distance
+    for _, p in ipairs(grid.fixed) do
+        local d = (p.x - x)^2 + (p.y - y)^2
+        if not distance or d < distance then nearest, distance = p, d end
+    end
+    local scale = math.max(grid.scale, nearest and nearest.scale or 0)
+    local w, h = STEP * scale, 88 * scale
+    local ox, oy = nearest and nearest.x or 0, nearest and nearest.y or 0
+    local sx, sy = nearest and w or 8, nearest and h or 8
+    local gx = ox + math.floor((x - ox) / sx + 0.5) * sx
+    local gy = oy + math.floor((y - oy) / sy + 0.5) * sy
+    local best, bx, by
+    -- Check adjacent cells too, so dropping on a healer never hides it under the row.
+    for col = -1, 1 do
+        for row = -1, 1 do
+            local cx, cy = gx + col * sx, gy + row * sy
+            local d = (x - cx)^2 + (y - cy)^2
+            if (not best or d < best) and cx >= grid.left and cx <= grid.right
+                and cy >= grid.bottom and cy <= grid.top then
+                local free = true
+                for _, p in ipairs(grid.fixed) do
+                    local gap = BUBBLE * (grid.scale + p.scale) / 2
+                    if math.abs(p.y - cy) < gap and p.x > cx - gap and p.x < cx + grid.width + gap then
+                        free = false
+                        break
+                    end
+                end
+                if free then best, bx, by = d, cx, cy end
+            end
+        end
+    end
+    if not best then
+        if guide then guide:Hide() end
+        return nil
+    end
+    showGrid(bx, by, w, h, grid.width)
+    return bx, by
+end
+
+-- Snapshot the visible row once. WoW moves the anchored suffix without a Lua update loop.
+local function startRowDrag(leader)
+    local x, y = offsetOf(leader)
+    if not x then return end
+    local row, moving = {}, { [leader] = true }
+    for i = 1, count do
+        local other = pool[i]
+        local light = other.entry.light
+        local ox, oy = offsetOf(other)
+        if light and ox and ox > x and math.abs(oy - y) <= 6 * leader.entry.light.scale then
+            row[#row + 1] = { frame = other, dx = ox - x, dy = oy - y, scale = light.scale }
+        end
+    end
+    table.sort(row, function(a, b) return a.dx < b.dx end)
+    local scale = leader.entry.light.scale
+    local last, original, previous, widest = 0, 0, scale, scale
+    local radius = BUBBLE * scale / 2
+    local right, top, bottom = radius, radius, radius
+    leader.followers = {}
+    for _, item in ipairs(row) do
+        if item.dx - original > STEP * math.max(previous, item.scale) + 4 then break end
+        original = item.dx
+        local f, r = item.frame, BUBBLE * item.scale / 2
+        moving[f] = true
+        widest = math.max(widest, item.scale)
+        item.dx, item.dy = last + STEP * math.max(previous, item.scale), 0
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", leader, "CENTER", item.dx / item.scale, item.dy / item.scale)
+        table.insert(leader.followers, item)
+        right = math.max(right, item.dx + r)
+        top, bottom = math.max(top, item.dy + r), math.max(bottom, r - item.dy)
+        last, previous = item.dx, item.scale
+    end
+    leader:SetClampRectInsets(0, (right - radius) / scale, (top - radius) / scale, (radius - bottom) / scale)
+    local hw, hh = UIParent:GetWidth() / 2, UIParent:GetHeight() / 2
+    local fixed = {}
+    for i = 1, count do
+        local f = pool[i]
+        if not moving[f] then
+            local ox, oy = offsetOf(f)
+            if ox then fixed[#fixed + 1] = { x = ox, y = oy, scale = f.entry.light.scale } end
+        end
+    end
+    leader.grid = { width = last, scale = widest, fixed = fixed,
+        left = radius - hw, right = hw - right, bottom = bottom - hh, top = hh - top }
+    leader:SetScript("OnUpdate", updateGrid)
+end
+
+local function finishRowDrag(leader, save)
+    local x, y = offsetOf(leader)
+    if leader.grid then
+        if save then x, y = updateGrid(leader) end
+        leader:SetScript("OnUpdate", nil)
+        leader.grid = nil
+        if guide then guide:Hide() end
+    end
+    leader:SetClampRectInsets(0, 0, 0, 0)
+    if save and x then
+        -- Freeze auto positions in roster order before changing their base. Otherwise
+        -- dragging the rightmost healer also moves all temporary healers on its left.
+        local cfg = currentConfig()
+        local base = cfg.lights[#cfg.lights]
+        local freeze = leader.entry.virtual or leader.entry.light == base
+        for _, item in ipairs(leader.followers or {}) do
+            local entry = item.frame.entry
+            if entry.virtual or entry.light == base then freeze = true end
+        end
+        if freeze then
+            for i = 1, count do adopt(pool[i]) end
+        end
+        leader.entry.light.x, leader.entry.light.y = x, y
+    end
+    for _, item in ipairs(leader.followers or {}) do
+        local light = item.frame.entry.light
+        if save and x then light.x, light.y = x + item.dx, y + item.dy end
+        position(item.frame, light)
+    end
+    leader.followers = nil
+    position(leader, leader.entry.light)
+end
+
 local function newFrame()
     local f = ns.CreateManaGoWidget(UIParent)
     f:EnableMouse(true)
@@ -1244,21 +1400,22 @@ local function newFrame()
     f:SetScript("OnDragStart", function(self)
         self.moved = true -- a drag is no click
         local cfg = currentConfig()
-        if InCombatLockdown() or not cfg or cfg.locked or not adopt(self) then return end
+        if InCombatLockdown() or not cfg or cfg.locked or dragging or not self.entry then return end
         dragging = self
+        startRowDrag(self)
         self:StartMoving()
     end)
     f:SetScript("OnDragStop", function(self)
         if dragging ~= self then return end
         self:StopMovingOrSizing()
         dragging = nil
-        local x, y = offsetOf(self)
-        if x and self.entry then self.entry.light.x, self.entry.light.y = x, y end
+        finishRowDrag(self, true)
         ns.RefreshManaGo()
     end)
     f:SetScript("OnHide", function(self)
         if dragging ~= self then return end
         self:StopMovingOrSizing() -- the drag never gets its OnDragStop
+        if self.followers then finishRowDrag(self, false) end
         endDrag(self)
     end)
     f:SetScript("OnMouseUp", function(self, button)
