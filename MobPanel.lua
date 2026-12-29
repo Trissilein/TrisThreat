@@ -28,6 +28,9 @@ local function setColor(category)
 end
 
 local function startRename(key)
+    for _, row in ipairs(rows) do -- another name still being typed is kept
+        if editing and row.category.key == editing then ns.RenameCategory(editing, row.edit:GetText()) end
+    end
     editing = key
     ns.RefreshMobPanel()
 end
@@ -112,6 +115,7 @@ local function build()
     panel:SetFrameStrata("MEDIUM")
     panel:SetClampedToScreen(true)
     panel:SetMovable(true)
+    panel:SetDontSavePosition(true) -- the position is ours (panelPos), not the client's layout cache
     panel:EnableMouse(true)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", function(self) self:StartMoving() end)
@@ -196,6 +200,7 @@ function ns.RefreshMobPanel()
         row:SetAlpha((key or editing == category.key) and 1 or 0.6)
         local edit = editing == category.key
         row.text:SetShown(not edit)
+        row:Show() -- before the focus: a hidden edit box cannot take it
         if edit and not row.edit:IsShown() then
             row.edit:SetText(ns.CategoryName(category))
             row.edit:Show()
@@ -204,10 +209,9 @@ function ns.RefreshMobPanel()
         elseif not edit then
             row.edit:Hide()
         end
-        row:Show()
         y = y - ROW
     end
-    for i = #list + 1, #rows do rows[i]:Hide() end
+    for i = #list + 1, #rows do rows[i].edit:Hide(); rows[i]:Hide() end
     y = y - 4
     for _, line in ipairs({ panel.normal, panel.auto }) do
         line:ClearAllPoints()

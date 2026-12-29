@@ -3091,6 +3091,12 @@ do
     check("a secret marker goes through the curve untouched", overlayAlpha == answer and #points == 3 and points[2][2] == 0 and points[3][1] == 8)
     marker = SECRET; ns.RefreshAll(); check("a marker the curve refuses stays invisible", overlayAlpha == 0)
     marker = nil
+    power = 1; fresh(); rawget(watcher, "__script_OnEvent")(watcher, "UNIT_SPELLCAST_START", SECRET)
+    local nothing = _G.C_NamePlate.GetNamePlateForUnit
+    _G.C_NamePlate.GetNamePlateForUnit = function() return soloPlate end
+    check("a cast seen on the nameplate also counts for the target", ns.MobKind("target") == "caster")
+    _G.C_NamePlate.GetNamePlateForUnit = nothing
+    power = 0
     -- The mob database, first with a hidden identity (dungeon), then with a readable one.
     local plateFor, oldPreview = _G.C_NamePlate.GetNamePlateForUnit, ns.ShowPreview
     ns.ShowPreview = function() end -- stub frames always count as shown: the settings preview would repaint the target

@@ -113,9 +113,10 @@ function ns.WatchCasts(unit, onFirstCast)
     local f = CreateFrame("Frame")
     watchers[unit] = f
     f:SetScript("OnEvent", function()
-        if casters[unit] or not ns.DungeonActive() then return end
+        if casters[unit] then return end
         casters[unit] = true
         onFirstCast(unit)
+        ns.LogMob("cast", unit)
     end)
     f:RegisterUnitEvent("UNIT_SPELLCAST_START", unit)
     f:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", unit)
@@ -139,10 +140,12 @@ local function tokenOf(unit)
     return token
 end
 
+local function sawCast(unit) return casters[tokenOf(unit) or unit] == true end
+
 -- What the game reveals without a database entry: category key or nil.
 local function automaticKind(unit)
     if MINIBOSS_RANK[read(UnitClassification, unit) or ""] or read(UnitIsLieutenant, unit) == true then return "miniboss" end
-    if casters[unit] then return "caster" end
+    if sawCast(unit) then return "caster" end
     -- Melee creatures report rage or energy. A readable maximum of 0 rules out one without any power; a secret one does not.
     if read(UnitPowerType, unit) == MANA and read(UnitPowerMax, unit, MANA) ~= 0 then return "caster" end
     return nil
@@ -304,7 +307,7 @@ function ns.LogMob(source, unit)
     local traits = " level=" .. show(UnitLevel, unit) .. " rank=" .. show(UnitClassification, unit)
         .. " power=" .. show(UnitPowerType, unit) .. " maxMana=" .. show(UnitPowerMax, unit, MANA)
         .. " lieutenant=" .. show(UnitIsLieutenant, unit) .. " boss=" .. show(UnitIsBossMob, unit)
-        .. " type=" .. show(UnitCreatureType, unit) .. " casts=" .. tostring(casters[unit] == true)
+        .. " type=" .. show(UnitCreatureType, unit) .. " casts=" .. tostring(sawCast(unit))
         .. " -> " .. tostring(ns.MobKind(unit) or "normal")
     -- Outside, where every enemy differs, one line per level of access is enough.
     local key = situation .. (kind == "none" and tostring(name == "secret") .. tostring(tip == "secret") or identity .. traits)
