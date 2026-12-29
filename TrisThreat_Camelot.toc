@@ -20,6 +20,7 @@ Locales/enUS.lua
 Locales/deDE.lua
 Core.lua
 LogStore.lua
+Dungeon.lua
 Element.lua
 Capsule.lua
 ManaGo.lua

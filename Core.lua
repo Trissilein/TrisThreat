@@ -116,6 +116,7 @@ function ns.NormalizeDB(db)
     db.minimap = type(db.minimap) == "table" and db.minimap or {}
     db.minimap.hide = db.minimap.hide == true
     if ns.NormalizeManaGo then db.manaGo = ns.NormalizeManaGo(db.manaGo) end
+    if ns.NormalizeDungeon then db.dungeon = ns.NormalizeDungeon(db.dungeon) end
     if ns.NormalizeThreatList then db.threatList = ns.NormalizeThreatList(db.threatList) end
     return db
 end

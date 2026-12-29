@@ -80,6 +80,12 @@ local TIPS = {
     ["Mode"] = "Sorted re-orders rows live. Interactive: click a row to target; the order freezes in combat.",
     ["Visibility"] = "Shows the list always, only in combat, or never.",
     ["Test mode"] = "Fills the list with demo rows. Ends when combat starts.",
+    ["Dungeon Mode"] = "Colors enemies by type: priority targets and casters. Blizzard nameplates only.",
+    ["Active in"] = "Where the type colors apply.",
+    ["In a fight"] = "What a priority target or caster shows once you have threat on it.",
+    ["Priority color"] = "Health bar color of rare and lieutenant enemies, and of the skull.",
+    ["Caster color"] = "Health bar color of enemies that have mana or were seen casting.",
+    ["Skull is priority"] = "The enemy your group marks with the skull gets the priority color.",
     ["Appearance…"] = "Opens the list's look: style, size, colors and icons.",
 }
 
@@ -969,6 +975,29 @@ local function build()
     end
     controls[#controls + 1] = ns.RefreshManaGoOptions
 
+    -- Dungeon Mode: type colors on the health bars (Dungeon.lua).
+    local dungeonBox = section("dungeon", "Dungeon Mode", 140, { key = { "dungeon", "enabled" }, tip = "Dungeon Mode", after = onLayoutChanged })
+    dropdown(dungeonBox, "Active in", COL1, -4, { "dungeon", "where" }, {
+        { value = "dungeon", text = "Dungeons" }, { value = "instance", text = "Dungeons and raids" },
+        { value = "everywhere", text = "Everywhere" },
+    }, nil, nil, 84)
+    dropdown(dungeonBox, "In a fight", COL2, -4, { "dungeon", "combat" }, {
+        { value = "warn", text = "Threat color on danger" }, { value = "threat", text = "Threat color" },
+        { value = "kind", text = "Type color" },
+    }, nil, nil, 84)
+    local function mobColor(caption, x, field)
+        local button = colorButton(dungeonBox, caption, x, -38, caption, function() return TrisThreatDB.dungeon[field] end,
+            function(r, g, b) TrisThreatDB.dungeon[field] = { r, g, b } end)
+        button:SetWidth(150)
+    end
+    mobColor("Priority color", COL1, "priorityColor")
+    mobColor("Caster color", COL2, "casterColor")
+    checkbox(dungeonBox, "Skull is priority", COL1, -70, { "dungeon", "skull" }, onLayoutChanged)
+    local dungeonNote = label(dungeonBox, "All other enemies keep the normal threat colors. The safe enemy's purple bar is off while Dungeon Mode is active, so purple always means priority.", "GameFontNormalSmall")
+    dungeonNote:SetPoint("TOPLEFT", dungeonBox, "TOPLEFT", COL1 + 2, -98)
+    dungeonNote:SetWidth(WIDTH - 2 * COL1)
+    dungeonNote:SetJustifyH("LEFT")
+
     -- Threat list: what decides when and how it appears. The look (style, size, colors ...) is in its own dialog.
     local listBox, listSection = section("threatList", "Threat list", 0, { key = { "threatList", "enabled" }, tip = "Show threat list",
         after = function() onLayoutChanged(); ns.RefreshThreatList() end })
@@ -1054,7 +1083,7 @@ local function build()
         setEnabled(listTest, free)
     end
 
-    local order = { threatBar = 1, threatList = 2, manaGo = 3, general = 4 }
+    local order = { threatBar = 1, dungeon = 2, threatList = 3, manaGo = 4, general = 5 }
     table.sort(sections, function(a, b) return order[a.key] < order[b.key] end)
     relayout()
     indicatorsReady = true
@@ -1194,5 +1223,6 @@ SlashCmdList["TRISTHREAT"] = function(message)
     if msg:match("^%s*log") then toggleLog(); return end
     if msg:match("^%s*dump") then dumpNameplate(); return end
     if msg:match("^%s*safe") then ns.SafeReport(); return end
+    if msg:match("^%s*mobs") then ns.MobReport(); return end
     ns.ToggleOptions()
 end

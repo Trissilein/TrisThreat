@@ -2978,3 +2978,90 @@ do
     _G.GetCVar, _G.SetCVar, _G.PlaySound, _G.C_Timer.After = oldGet, oldSet, oldPlay, oldAfter
     cfg.warnChannel, cfg.warnVolume = "Master", 100
 end
+
+-- Dungeon Mode: type colors on the health bars.
+do
+    local db = TrisThreatDB
+    local names = { "UnitPowerType", "UnitPowerMax", "UnitClassification", "UnitIsPlayer", "UnitIsLieutenant", "UnitThreatSituation",
+        "UnitCanAttack", "GetRaidTargetIndex", "IsInInstance", "issecretvalue", "C_NamePlate", "CompactUnitFrame_UpdateHealthColor" }
+    local old = {}
+    for _, name in ipairs(names) do old[name] = _G[name] end
+    local oldRole, oldSafe, oldTarget, oldScale, oldColorBar, oldGetTexture = db.role, db.safeMark, db.targetMark, db.threatScale, db.colorBar, rawget(bar, "GetStatusBarTexture")
+
+    local place, power, maxMana, rank, status, marker = "party", 0, 500, "elite", nil, nil
+    local painted, overlayAlpha
+    local fill, overlay = Stub(), Stub()
+    fill.SetVertexColor = function(_, r, g, b) painted = { r, g, b } end
+    overlay.SetAlpha = function(_, a) overlayAlpha = a end
+    bar.GetStatusBarTexture = function() return fill end
+    bar.CreateTexture = function() return overlay end
+    bar.trisThreatSkull = nil
+    _G.CompactUnitFrame_UpdateHealthColor = function() painted = nil end
+    _G.IsInInstance = function() return place ~= "none", place end
+    _G.UnitPowerType = function() return power end
+    _G.UnitPowerMax = function() return maxMana end
+    _G.UnitClassification = function() return rank end
+    _G.UnitIsPlayer = function() return false end
+    _G.UnitIsLieutenant = function() return false end
+    _G.UnitThreatSituation = function(unit) if unit == "player" then return status end end
+    _G.UnitCanAttack = function() return true end
+    _G.GetRaidTargetIndex = function() return marker end
+    local soloPlate = Stub()
+    soloPlate.UnitFrame, soloPlate.namePlateUnitToken = uf, "nameplate1"
+    _G.C_NamePlate = { GetNamePlateForUnit = function(unit) if unit == "nameplate1" then return soloPlate end end,
+        GetNamePlates = function() return { soloPlate } end }
+
+    local cfg = ns.NormalizeDungeon({ priorityColor = { 2, -1, "x" }, where = "bogus", combat = "bogus" })
+    check("Dungeon Mode: defaults and repair", cfg.enabled == false and cfg.skull and cfg.where == "dungeon" and cfg.combat == "warn"
+        and cfg.priorityColor[1] == 1 and cfg.priorityColor[2] == 0 and cfg.priorityColor[3] == ns.dungeonDefaults.priorityColor[3])
+    db.dungeon = ns.NormalizeDungeon({})
+    db.enabled, db.role, db.safeMark, db.targetMark, db.threatScale, db.colorBar = true, "damage", false, false, "absolute", true
+    local function is(color) return painted ~= nil and painted[1] == color[1] and painted[2] == color[2] and painted[3] == color[3] end
+    local function event(...) rawget(capsuleFrame, "__script_OnEvent")(capsuleFrame, ...) end
+    local function fresh() event("NAME_PLATE_UNIT_REMOVED", "nameplate1"); painted = nil; event("NAME_PLATE_UNIT_ADDED", "nameplate1") end
+    local blue, purple = db.dungeon.casterColor, db.dungeon.priorityColor
+
+    fresh(); check("Dungeon Mode off: no type color", painted == nil)
+    db.dungeon.enabled = true
+    fresh(); check("a caster is blue before the fight, without a threat element", is(blue))
+    place = "none"; ns.RefreshAll(); check("leaving the dungeon gives the bar back", painted == nil)
+    db.dungeon.where = "everywhere"; ns.RefreshAll(); check("Active in > Everywhere", is(blue))
+    db.dungeon.where = "dungeon"; place = "raid"; ns.RefreshAll(); check("dungeons only: not in raids", painted == nil)
+    db.dungeon.where = "instance"; ns.RefreshAll(); check("Dungeons and raids: also in raids", is(blue))
+    place = "party"
+
+    power = 1; fresh(); check("no mana: normal colors", painted == nil)
+    event("UNIT_SPELLCAST_START", "nameplate1"); check("seen casting: blue", is(blue))
+    fresh(); check("a reused nameplate token forgets the cast", painted == nil)
+    power, maxMana = 0, 0; fresh(); check("no power at all is not mana", painted == nil)
+    maxMana, rank = 500, "rareelite"; fresh(); check("a rare is purple, also with mana", is(purple))
+    rank = "elite"
+
+    status = 0; fresh(); check("in a fight without a threat problem the type color stays", is(blue))
+    status = 3; fresh(); check("threat problem: the threat color takes over", painted ~= nil and not is(blue))
+    status = 0; event("UNIT_THREAT_LIST_UPDATE", "nameplate1"); check("problem solved: type color again", is(blue))
+    db.dungeon.combat = "threat"; fresh(); check("rule Threat color: always the threat color in a fight", not is(blue))
+    status = 3; db.dungeon.combat = "kind"; fresh(); check("rule Type color: never the threat color", is(blue))
+    db.dungeon.combat, status = "warn", nil
+    fresh(); check("out of the threat list: type color", is(blue))
+
+    marker = 8; ns.RefreshAll(); check("the skull shows the priority overlay", overlayAlpha == 1)
+    marker = 7; ns.RefreshAll(); check("another marker does not", overlayAlpha == 0)
+    marker = 8; ns.RefreshAll(); db.dungeon.skull = false; ns.RefreshAll(); check("Skull is priority off: no overlay", overlayAlpha == 0)
+    db.dungeon.skull = true
+    status = 3; ns.RefreshAll(); check("a threat problem also beats the skull", overlayAlpha == 0)
+    status = nil
+    local hidden = { n = 1 } -- the client's answer in dungeons
+    _G.issecretvalue = function(v) return v == hidden end
+    marker = hidden
+    check("a secret marker without a usable curve stays invisible", type(ns.SkullAlpha("nameplate1")) == "number")
+    ns.MobReport()
+    check("/trist mobs works with secret answers", true)
+
+    db.dungeon.enabled = false; ns.RefreshAll()
+    check("switching Dungeon Mode off clears color and overlay", painted == nil and overlayAlpha == 0)
+    event("NAME_PLATE_UNIT_REMOVED", "nameplate1")
+    for _, name in ipairs(names) do _G[name] = old[name] end
+    db.role, db.safeMark, db.targetMark, db.threatScale, db.colorBar = oldRole, oldSafe, oldTarget, oldScale, oldColorBar
+    bar.GetStatusBarTexture, bar.CreateTexture = oldGetTexture, nil
+end

@@ -6,6 +6,8 @@ local pool = {}
 local tints = {}    -- unit token -> color currently applied to the Blizzard health bar (threat color or safe purple)
 local normalTints = {} -- unit token -> the threat color UpdateUnit wants (option "Color the health bar")
 local safeTints = {}   -- unit token -> the safe enemy's purple, set and removed by RefreshSafe; it wins over normalTints
+local kindTints = {}   -- unit token -> Dungeon Mode's color for this type of enemy (Dungeon.lua)
+local threats = {}     -- unit token -> { color, danger }: what the threat says, for enemies that have a type color
 local safeArrows, arrowPool = {}, {} -- the safe enemy's Arrows
 local targetArrows = {} -- the target's arrows (same pool of frames)
 local safeSince = {} -- unit token -> GetTime() since it qualified as safe without a break
@@ -105,9 +107,15 @@ local function clearTint(unit, parts)
     end
 end
 
--- The bar's tint is the safe purple while RefreshSafe wants it, otherwise the threat color (or Blizzard's own).
+-- The bar's tint is Dungeon Mode's type color (or the threat color, by its rule), else the safe purple while RefreshSafe
+-- wants it, else the threat color (or Blizzard's own). The safe purple stays off in Dungeon Mode: purple means priority there.
 local function syncTint(unit, parts)
-    local color = safeTints[unit] or normalTints[unit]
+    local color
+    if kindTints[unit] then
+        color = ns.MobColorYields(TrisThreatDB.dungeon.combat, threats[unit]) and threats[unit].color or kindTints[unit]
+    else
+        color = not ns.DungeonActive() and safeTints[unit] or normalTints[unit]
+    end
     if color and parts and parts.blizzard then
         tints[unit] = color
         applyTint(parts.bar, color)
@@ -119,6 +127,8 @@ end
 -- A removed nameplate token must keep no color: the token is reused for the next enemy.
 local function forgetTint(unit)
     safeTints[unit], normalTints[unit], tints[unit] = nil, nil, nil
+    kindTints[unit], threats[unit] = nil, nil
+    ns.ForgetMob(unit)
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -143,9 +153,9 @@ local function release(unit)
         end
     end
     ns.ReleaseForeign(el)
-    normalTints[unit] = nil
+    normalTints[unit], threats[unit] = nil, nil
     if el.parts then
-        syncTint(unit, el.parts) -- the safe purple (RefreshSafe's) stays, the threat color goes
+        syncTint(unit, el.parts) -- the safe purple (RefreshSafe's) and the type color stay, the threat color goes
         if el.parts.blizzard then ns.SyncRoom(el.parts.uf, nil) end
     end
     el.parts = nil
@@ -331,6 +341,41 @@ local function attackableAlive(unit)
     return attackable and not dead, attackable, dead
 end
 
+-- Dungeon Mode: the type color depends on the enemy alone, so it shows before the fight and without a threat element.
+local function updateKind(unit, plate)
+    local color = plate and attackableAlive(unit) and ns.MobColor(unit) or nil
+    if color or kindTints[unit] then
+        kindTints[unit] = color
+        syncTint(unit, plate and getParts(plate))
+    end
+end
+
+-- The skull overlay: a second fill in the priority color over the bar's own. Its opacity comes from the raid marker, which
+-- addons cannot read (ns.SkullAlpha), so it lies on every plate and is invisible without the skull.
+local function syncSkull(unit, plate)
+    local parts = plate and getParts(plate)
+    if not (parts and parts.blizzard) then return end
+    local overlay = parts.bar.trisThreatSkull
+    local db = TrisThreatDB
+    if not (ns.DungeonActive() and db.dungeon.skull and attackableAlive(unit))
+        or ns.MobColorYields(db.dungeon.combat, threats[unit]) then
+        if overlay then overlay:SetAlpha(0) end
+        return
+    end
+    local fill = parts.bar:GetStatusBarTexture()
+    if not fill then return end
+    if not overlay then
+        overlay = parts.bar:CreateTexture(nil, "ARTWORK", nil, 1)
+        overlay:SetAllPoints(fill)
+        parts.bar.trisThreatSkull = overlay
+        local atlas = fill.GetAtlas and fill:GetAtlas()
+        if atlas and not issecretvalue(atlas) then overlay:SetAtlas(atlas) else overlay:SetTexture("Interface\\Buttons\\WHITE8X8") end
+    end
+    local color = db.dungeon.priorityColor
+    overlay:SetVertexColor(color[1], color[2], color[3], 1)
+    if not pcall(overlay.SetAlpha, overlay, ns.SkullAlpha(unit)) then overlay:SetAlpha(0) end
+end
+
 local function passesFilter(unit, db)
     return ns.ShouldShow(db, safeClassification(unit), IsInGroup and IsInGroup() or false)
 end
@@ -425,6 +470,8 @@ function ns.UpdateUnit(unit, relative)
         el:SetScale(el:GetScale() * 1.3)
     end
 
+    local key = ns.StatusColorKey(status, role, offTank)
+    threats[unit] = { color = color, danger = key == "bad" or key == "warn" }
     normalTints[unit] = db.colorBar and parts.blizzard and color or nil
     syncTint(unit, parts) -- keeps the safe purple while this unit is the safe pick
 end
@@ -793,7 +840,9 @@ function ns.RefreshAll()
         local unit = plateUnit(plate)
         if unit then
             seen[unit] = true
+            updateKind(unit, plate)
             ns.UpdateUnit(unit, snapshot)
+            syncSkull(unit, plate)
         end
     end
     for unit in pairs(active) do
@@ -821,7 +870,7 @@ local function clearPreview()
     if previewParts then
         if preview then ns.ReleaseForeign(preview) end
         if previewUnit and not active[previewUnit] then
-            clearTint(previewUnit, previewParts)
+            syncTint(previewUnit, previewParts)
             if previewParts.blizzard then ns.SyncRoom(previewParts.uf, nil) end
         end
         previewParts, previewUnit = nil, nil
@@ -849,7 +898,7 @@ function ns.ShowPreview()
         tints[unit] = color
         applyTint(parts.bar, color)
     elseif unit then
-        clearTint(unit, parts)
+        syncTint(unit, parts)
     end
     return true
 end
@@ -879,7 +928,8 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         for _, name in ipairs({ "PLAYER_ENTERING_WORLD", "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED",
             "UNIT_THREAT_LIST_UPDATE", "UNIT_THREAT_SITUATION_UPDATE", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED",
             "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED", "UPDATE_SHAPESHIFT_FORM", "PLAYER_EQUIPMENT_CHANGED",
-            "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_TARGET_CHANGED" }) do
+            "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_TARGET_CHANGED",
+            "RAID_TARGET_UPDATE", "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START" }) do
             pcall(self.RegisterEvent, self, name)
         end
         self:RegisterUnitEvent("UNIT_AURA", "player")
@@ -895,9 +945,16 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             end
         end)
     elseif event == "NAME_PLATE_UNIT_ADDED" then
+        updateKind(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
         if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true
         else ns.UpdateUnit(arg1) end
+        syncSkull(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
         safeDirty = true
+    elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
+        if type(arg1) == "string" and not issecretvalue(arg1) and arg1:find("^nameplate") and ns.DungeonActive()
+            and ns.SawCast(arg1) then
+            updateKind(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
+        end
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         safeTints[arg1] = nil -- release() then gives the bar Blizzard's color back
         aggroUntil[arg1], safeSince[arg1] = nil, nil
@@ -910,7 +967,10 @@ frame:SetScript("OnEvent", function(self, event, arg1)
     elseif event == "UNIT_THREAT_LIST_UPDATE" or event == "UNIT_THREAT_SITUATION_UPDATE" then
         if type(arg1) == "string" and not issecretvalue(arg1) and arg1:find("^nameplate") then
             if TrisThreatDB and TrisThreatDB.threatScale == "relative" then dirty = true
-            else ns.UpdateUnit(arg1) end
+            else
+                ns.UpdateUnit(arg1)
+                syncSkull(arg1, C_NamePlate.GetNamePlateForUnit(arg1))
+            end
             safeDirty = true
         else
             dirty = true
