@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "Assets")
 S = 4                                   # preview zoom
-BUBBLE, BAR_LONG, BAR_THICK = 48, 72, 9  # logical px, same constants as ManaGo.lua
+BUBBLE, BAR_WIDTH, BAR_HEIGHT, BAR_THICK = 48, 38, 72, 9  # logical px, same constants as ManaGo.lua
 BAR_COLOR = (0.16, 0.44, 1.0)
 STOPS = [(0.0, (0.95, 0.18, 0.15)), (0.33, (1.0, 0.55, 0.08)), (0.5, (1.0, 0.88, 0.12)),
          (0.66, (0.62, 0.92, 0.22)), (1.0, (0.15, 0.82, 0.30))]   # keep in sync with ManaGo.lua
@@ -76,8 +76,8 @@ def bubble(cv, x, y, percent, grey=False, scale=1.0):
 
 
 def bar(cv, x, y, fraction, vertical=False, scale=1.0, alpha=1.0):
-    """x, y = top-left of the bar box (72 x 9, or 9 x 72)."""
-    long_, thick = BAR_LONG * S * scale, BAR_THICK * S * scale
+    """x, y = top-left of the bar box (38 x 9, or 9 x 72)."""
+    long_, thick = (BAR_HEIGHT if vertical else BAR_WIDTH) * S * scale, BAR_THICK * S * scale
     w, h = (thick, long_) if vertical else (long_, thick)
     suffix = "V" if vertical else ""
     cv.draw(load("ManaGoBarTrack%s.tga" % suffix, w, h), x, y, alpha=alpha)
@@ -164,9 +164,9 @@ def hover_demo(cv, cx, cy, scale, bar_side, name_side, label, color, pct=62, hot
     capsules at their fixed spots with a constant on-screen size."""
     r = BUBBLE * S * scale / 2
     bubble(cv, cx - r, cy - r, pct, scale=scale)
-    long_, thick = BAR_LONG * S * scale, BAR_THICK * S * scale
-    gap = BADGE_GAP * S * scale
     vert = bar_side in ("left", "right")
+    long_, thick = (BAR_HEIGHT if vert else BAR_WIDTH) * S * scale, BAR_THICK * S * scale
+    gap = BADGE_GAP * S * scale
     bx = {"left": cx - r - gap - thick, "right": cx + r + gap}.get(bar_side, cx - long_ / 2)
     by = {"top": cy - r - 4 * S * scale - thick, "bottom": cy + r + 7 * S * scale}.get(bar_side, cy - long_ / 2)
     bar(cv, bx, by, pct / 100.0, vertical=vert, scale=scale)
@@ -208,7 +208,7 @@ def main(out):
     except OSError:
         font = ImageFont.load_default()
     pad = 24 * S
-    cell_w = (BAR_LONG + 28) * S
+    cell_w = (BUBBLE + 52) * S
     width = 1180 * S
     height = 530 * S
     cv = Canvas(width, height, (0.30, 0.33, 0.29))
@@ -223,7 +223,7 @@ def main(out):
         name, color = classes[i]
         text(cv, cx + BUBBLE * S / 2, by - 20 * S, name, color, font)
         bubble(cv, cx, by, pct)
-        bar(cv, cx + (BUBBLE * S - BAR_LONG * S) / 2, by + BUBBLE * S + 7 * S, pct / 100.0)
+        bar(cv, cx + (BUBBLE * S - BAR_WIDTH * S) / 2, by + BUBBLE * S + 7 * S, pct / 100.0)
         text(cv, cx + BUBBLE * S / 2, by + BUBBLE * S + 20 * S, "%d%%" % pct, (0.75, 0.78, 0.85), font)
     # sixth cell: grey unassigned bubble with a vertical bar docked on the right and the hover controls
     cx = pad + 5 * cell_w + 6 * S
@@ -245,7 +245,7 @@ def main(out):
     text(cv, fx + BUBBLE * S / 2, 215 * S, "Dawnpriest", (1, 1, 1), font)
     bubble(cv, fx, 235 * S, 18)
     flash(cv, fx, 235 * S)
-    bar(cv, fx + (BUBBLE * S - BAR_LONG * S) / 2, (235 + BUBBLE + 5) * S, 0.18)
+    bar(cv, fx + (BUBBLE * S - BAR_WIDTH * S) / 2, (235 + BUBBLE + 5) * S, 0.18)
     text(cv, fx + BUBBLE * S / 2, 305 * S, "low-mana flash (peak)", (0.75, 0.75, 0.75), font)
 
     img = cv.image()
