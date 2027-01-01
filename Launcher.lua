@@ -86,16 +86,27 @@ local function onClick(frame, button)
     openSettings()
 end
 
+-- Titan Panel: one menu category for all Tris addons, added by whichever of them comes first.
+local function addTitanCategory()
+    local keys = TITAN_PANEL_BUTTONS_PLUGIN_CATEGORY
+    if not keys or tContains(keys, "Tris") then return end
+    local titan = LibStub("AceLocale-3.0"):GetLocale("Titan", true)
+    keys[#keys + 1] = "Tris"
+    titan["TITAN_PANEL_MENU_CATEGORIES"][#keys] = "Tris"
+end
+
 local function register()
     if launcher or not LibStub or not TrisThreatDB then return end
     local broker = LibStub("LibDataBroker-1.1", true)
     if not broker then return end
+    addTitanCategory()
     launcher = broker:NewDataObject(addonName, {
         -- A data source so Titan Panel and other displays show the current mode next to the icon.
         type = "data source",
         label = "TrisThreat",
         text = ns.BrokerText(),
         tocname = addonName,
+        category = "Tris", -- Titan Panel menu
         icon = ICON,
         OnClick = onClick,
         OnTooltipShow = addTooltipLines,
