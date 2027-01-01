@@ -4,9 +4,7 @@
 
 ### Added
 
-- **Dungeon Mode** (own section in the settings, off by default): the health bar shows an enemy's category. Built in: Priority (purple), Caster (blue), Frontal (pink), Mini-boss (pale blue) and Trash (gray). Casters (has mana, or was seen casting), rare and lieutenant enemies are recognized by themselves; the skull marker counts as priority. In a fight the category color gives way to the threat color only when your threat is a problem; this can be changed to always or never. It works in dungeons, on request also in raids or everywhere. While it is active the safe enemy's purple bar is off.
-- **Category panel** for Dungeon Mode: a small movable window that builds your own mob database while you play. Click a category to put your target into it. Categories can be renamed and recolored, and you can add your own. Outside, an enemy is stored by its id. In dungeons the game hides the id, so it is stored by dungeon, level, rank and power type: enemies that share all four share the category.
-- The diagnostic log (`/trist log`) records by itself what the game reveals about the enemies you meet.
+- **Dungeon Mode** (own section in the settings, off by default): colors the health bar of casters (has mana, or was seen casting), mini-bosses (rare or lieutenant) and the skull target, each in a color you can change. In a fight the type color gives way to the threat color only when your threat is a problem; this can be changed to always or never. It works in dungeons, on request also in raids or everywhere. While it is active the safe enemy's purple bar is off.
 - ManaGo: dragging a bubble takes the bubbles to its right along and drops them on a snap grid. Hold Alt to place freely.
 
 ## 0.4.2

@@ -371,7 +371,7 @@ local function syncSkull(unit, plate)
         local atlas = fill.GetAtlas and fill:GetAtlas()
         if not issecretvalue(atlas) and atlas then overlay:SetAtlas(atlas) else overlay:SetTexture("Interface\\Buttons\\WHITE8X8") end
     end
-    local color = ns.FindCategory("priority").color
+    local color = db.dungeon.colors.priority
     overlay:SetVertexColor(color[1], color[2], color[3], 1)
     if not pcall(overlay.SetAlpha, overlay, ns.SkullAlpha(unit)) then overlay:SetAlpha(0) end
 end

@@ -26,6 +26,5 @@ Capsule.lua
 ManaGo.lua
 ManaGoOptions.lua
 Options.lua
-MobPanel.lua
 Launcher.lua
 ThreatList.lua

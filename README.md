@@ -12,7 +12,7 @@ WoW Forever compatibility (beta): interface **16001** (`TrisThreat_Camelot.toc`)
 
 - **Threat bar:** your threat on each enemy, shown as an indicator, a bar or a colored nameplate, from green to red. Tanks see their lead instead, with an absolute mode (the real lead on each enemy) and a relative mode (the enemies compared with each other). Your current target can get arrows and a larger nameplate, and a purple health bar (with optional arrows) marks enemies a tank holds safely.
 - **Threat list:** who has how much threat on your target. Interactive mode makes the rows click-target buttons for healing.
-- **Dungeon Mode** (off by default): colors enemy health bars by category (priority, caster, frontal, mini-boss, trash and your own). A small panel puts your target into a category and remembers it. The game hides names and ids in dungeons, so enemies are told apart there by level, rank and power type.
+- **Dungeon Mode** (off by default): colors enemy health bars of casters, mini-bosses and the skull target, each in a color of your choice.
 - **ManaGo:** one mana bubble per healer that turns red when mana runs low, with an optional warning sound.
 
 Open the settings with `/trist`. The Titan Panel entry shows the current mode.
